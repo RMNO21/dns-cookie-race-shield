@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software or cite the accompanying paper, please cite it as below."
+title: "DNS-Cookie-Race-Shield: Adversarial Kaminsky Fast-Race DNS Cache Poisoning, Entropy Exhaustion & RFC 7873/5452 Cryptographic Cookie Defense"
+authors:
+  - family-names: Tondro
+    given-names: Raman
+    alias: RMNO21
+    email: tondroraman83@gmail.com
+version: 0.1.0
+date-released: 2026-12-13
+license: Apache-2.0
+repository-code: "https://github.com/RMNO21/dns-cookie-race-shield"
+url: "https://github.com/RMNO21/dns-cookie-race-shield"
+keywords:
+  - DNS security
+  - Kaminsky cache poisoning
+  - RFC 7873
+  - RFC 5452
+  - DNS Cookies
+  - SipHash-2-4
+  - 0x20 encoding

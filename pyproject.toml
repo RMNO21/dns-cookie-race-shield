@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dns-cookie-race-shield"
+version = "0.1.0"
+authors = [
+  { name="RMNO21", email="tondroraman83@gmail.com" },
+]
+description = "Adversarial Kaminsky Fast-Race DNS Cache Poisoning, Entropy Exhaustion & RFC 7873/5452 Cryptographic Cookie Defense"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "cryptography>=42.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

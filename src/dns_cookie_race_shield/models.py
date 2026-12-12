@@ -1,0 +1,184 @@
+"""
+Data models, protocol constants, and telemetry schemas for DNS-Cookie-Race-Shield.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import IntEnum, Enum
+from typing import Dict, List, Optional, Tuple
+
+
+DNS_HEADER_SIZE = 12
+EDNS_OPT_COOKIE_CODE = 10
+DNS_COOKIE_CLIENT_LEN = 8
+DNS_COOKIE_SERVER_SIPHASH_LEN = 16  # RFC 7873 Appendix B.1: 4B flags/ver + 4B ts + 8B SipHash-2-4
+DNS_COOKIE_SERVER_HMAC_LEN = 24     # 4B flags/ver + 4B ts + 16B truncated HMAC-SHA256
+
+
+class DnsRecordType(IntEnum):
+    A = 1
+    NS = 2
+    CNAME = 5
+    TXT = 16
+    AAAA = 28
+    OPT = 41
+
+
+class DnsClass(IntEnum):
+    IN = 1
+
+
+class DnsRcode(IntEnum):
+    NOERROR = 0
+    FORMERR = 1
+    SERVFAIL = 2
+    NXDOMAIN = 3
+    REFUSED = 5
+    BADCOOKIE = 23
+
+
+class DefenseProfile(str, Enum):
+    BASELINE_STATIC = "baseline_static"
+    RFC5452_ENTROPY = "rfc5452_entropy"
+    ENTROPY_PLUS_0X20 = "entropy_plus_0x20"
+    FULL_COOKIE_SHIELD = "full_cookie_shield"
+
+
+class RejectionReason(str, Enum):
+    ACCEPTED = "accepted"
+    MALFORMED_WIRE = "malformed_wire"
+    NOT_RESPONSE = "not_response"
+    TXID_MISMATCH = "txid_mismatch"
+    PORT_MISMATCH = "port_mismatch"
+    TUPLE_MISMATCH = "tuple_mismatch"
+    QNAME_MISMATCH = "qname_mismatch"
+    CASE_0X20_MISMATCH = "case_0x20_mismatch"
+    OUT_OF_BAILIWICK_GLUE = "out_of_bailiwick_glue"
+    COOKIE_MISSING = "cookie_missing"
+    COOKIE_MISMATCH = "cookie_mismatch"
+    COOKIE_EXPIRED = "cookie_expired"
+    BADCOOKIE_CHALLENGE = "badcookie_challenge"
+    RACE_THRESHOLD_ALERT = "race_threshold_alert"
+
+
+@dataclass(frozen=True)
+class DnsQuestion:
+    qname: str
+    qtype: int = DnsRecordType.A
+    qclass: int = DnsClass.IN
+
+
+@dataclass(frozen=True)
+class EdnsCookieOption:
+    client_cookie: bytes
+    server_cookie: Optional[bytes] = None
+
+
+@dataclass(frozen=True)
+class DnsResourceRecord:
+    name: str
+    rtype: int
+    rclass: int = DnsClass.IN
+    ttl: int = 300
+    rdata: bytes = b""
+    parsed_value: Optional[str] = None
+    edns_cookie: Optional[EdnsCookieOption] = None
+
+
+@dataclass
+class DnsMessage:
+    txid: int
+    is_response: bool = False
+    opcode: int = 0
+    aa: bool = False
+    tc: bool = False
+    rd: bool = True
+    ra: bool = False
+    rcode: int = DnsRcode.NOERROR
+    questions: List[DnsQuestion] = field(default_factory=list)
+    answers: List[DnsResourceRecord] = field(default_factory=list)
+    authorities: List[DnsResourceRecord] = field(default_factory=list)
+    additionals: List[DnsResourceRecord] = field(default_factory=list)
+
+    def extract_cookie(self) -> Optional[EdnsCookieOption]:
+        for rr in self.additionals:
+            if rr.rtype == DnsRecordType.OPT and rr.edns_cookie is not None:
+                return rr.edns_cookie
+        return None
+
+
+@dataclass
+class PendingQueryState:
+    txid: int
+    src_port: int
+    sent_qname: str
+    canonical_qname: str
+    qtype: int
+    qclass: int
+    server_ip: str
+    server_port: int
+    zone_apex: str
+    client_cookie: Optional[bytes]
+    created_ns: int
+    retries: int = 0
+
+
+@dataclass(frozen=True)
+class CacheEntry:
+    qname: str
+    rtype: int
+    value: str
+    ttl: int
+    authoritative_source: str
+    poisoned: bool = False
+
+
+@dataclass(frozen=True)
+class ValidationDecision:
+    accepted: bool
+    reason: RejectionReason
+    cached_records: int = 0
+    badcookie_retry_needed: bool = False
+    server_cookie_learned: Optional[bytes] = None
+    latency_us: float = 0.0
+
+
+@dataclass
+class ResolverTelemetry:
+    queries_sent: int = 0
+    responses_received: int = 0
+    responses_accepted: int = 0
+    badcookie_challenges: int = 0
+    badcookie_recoveries: int = 0
+    cache_poison_hits: int = 0
+    race_alerts_triggered: int = 0
+    rejected_by_reason: Dict[str, int] = field(default_factory=dict)
+
+    def record_rejection(self, reason: RejectionReason) -> None:
+        key = reason.value
+        self.rejected_by_reason[key] = self.rejected_by_reason.get(key, 0) + 1
+
+
+@dataclass(frozen=True)
+class RaceAttackReport:
+    profile: str
+    trials: int
+    spoof_packets_per_trial: int
+    total_spoofs_sent: int
+    poisoned_trials: int
+    poison_rate_pct: float
+    legitimate_resolved: int
+    badcookie_recoveries: int
+    mean_validation_us: float
+    p99_validation_us: float
+    rejected_breakdown: Dict[str, int]
+
+
+@dataclass(frozen=True)
+class WireCodecBenchmarkPoint:
+    operation: str
+    iterations: int
+    mean_us: float
+    p99_us: float
+    throughput_ops_s: float
