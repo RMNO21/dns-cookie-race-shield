@@ -1,0 +1,88 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{url}
+
+\begin{document}
+
+\title{Mitigating Kaminsky-Style Fast-Race DNS Cache Poisoning with RFC 5452 Entropy, 0x20 Case Binding, and RFC 7873 Cryptographic Cookies}
+
+\author{\IEEEauthorblockN{Raman Tondro}
+\IEEEauthorblockA{\textit{Network \& Naming Systems Security} \\
+tondroraman83@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+Off-path recursive DNS resolvers remain vulnerable to Kaminsky-style cache poisoning when predictable transaction identifiers (TXIDs), static UDP source ports, or leaked tuple states allow forged authoritative answers to win the resolution race. While RFC~5452 source-port randomization expands blind guessing complexity from $2^{16}$ to roughly $2^{32}$ states, high-rate bursts still exhibit non-zero collision probability and collapse when an adversary predicts or observes \texttt{(TXID, port)} tuples. We present \textbf{DNS-Cookie-Race-Shield}, a layered Red/Blue engine pairing a cycle-guarded RFC~1035 wire codec with RFC~5452 CSPRNG tuple binding, \texttt{draft-vixie-dnsext-dns0x20} mixed-case validation, RFC~2181 bailiwick glue sanitization, and RFC~7873 EDNS(0) DNS Cookies (\texttt{SipHash-2-4} and OpenSSL \texttt{HMAC-SHA256}) with \texttt{BADCOOKIE} (\texttt{RCODE 23}) challenge recovery. Evaluated on a 16-core Intel Core Ultra 9 285H (Linux \texttt{7.0.0-44-generic}, Python 3.14.4, OpenSSL C) across simulated races and isolated \texttt{127.0.0.1} UDP loopback sockets, OpenSSL \texttt{HMAC-SHA256} cookies sign in 4.38~$\mu$s and verify in 4.69~$\mu$s (207,706.9~ops/s), while pure-Python \texttt{SipHash-2-4} signs in 16.80~$\mu$s and verifies in 18.18~$\mu$s. Across 200 Kaminsky race trials (128 spoofs/trial), a static baseline suffered 200/200 (100.0\%) poisoning and RFC~5452 alone suffered 1/200 (0.5\%) random collisions, whereas \texttt{FULL\_COOKIE\_SHIELD} achieved 0/200 (0.0\%) poisoning at 19.86~$\mu$s mean validation latency. Under exact \texttt{(TXID, port)} oracle leaks, RFC~5452 collapsed (100/100 poisoned) while \texttt{FULL\_COOKIE\_SHIELD} blocked 100\% of forged responses, and live \texttt{127.0.0.1} UDP loopback races confirmed 0/50 (0.0\%) poisoning versus 50/50 (100.0\%) on the baseline.
+\end{abstract}
+
+\begin{IEEEkeywords}
+DNS Security, Cache Poisoning, Kaminsky Attack, RFC 7873, DNS Cookies, RFC 5452, SipHash-2-4, 0x20 Encoding.
+\end{IEEEkeywords}
+
+\section{Introduction \& Threat Model}
+The Kaminsky attack~\cite{kaminsky2008blackops} circumvents DNS TTL protections by issuing queries for randomized subdomains (\texttt{k0.target.example}, \texttt{k1.target.example}) to force upstream cache misses while flooding the recursive resolver with forged authoritative answers~\cite{mockapetris1987dns}. A single matching packet injects rogue \texttt{NS} delegation and glue \texttt{A} records for the parent zone. RFC~5452~\cite{hubert2009measures} mitigates naive blind guessing using 16-bit CSPRNG TXIDs and ephemeral UDP source ports, yet unauthenticated transport randomness remains exposed to high-rate collision bursts, NAT port predictability, and tuple-leak side channels.
+
+We consider an off-path adversary $\mathcal{A}$ capable of: (1) inducing cache misses via randomized subdomains; (2) blasting forged UDP responses carrying in-bailiwick or out-of-bailiwick \texttt{NS}/glue payloads; and (3) using exact \texttt{(TXID, port)} oracle leaks with lowercase \texttt{QNAME}s and forged EDNS(0) cookie options.
+
+\section{Layered Protocol \& Defense Architecture}
+\texttt{DnsWireCodec} provides zero-dependency RFC~1035 framing, RFC~6891~\cite{damas2013edns0} \texttt{OPT} records (\texttt{TYPE=41}, 12-bit extended RCODE \texttt{BADCOOKIE=23}), cyclic pointer-loop rejection, and exact-case label compression so \texttt{0x20} casing~\cite{vixie2008dns0x20} is preserved on the wire.
+
+\texttt{ShieldedRecursiveResolver} enforces five ordered gates prior to cache insertion: (1) wire/flag integrity; (2) RFC~5452 CSPRNG 16-bit TXID, ephemeral UDP port (\texttt{[1024, 65535]}), and tuple binding; (3) \texttt{Dns0x20Encoder} exact bit-5 case echo; (4) RFC~7873~\cite{eastlake2016dnscookies} EDNS(0) Option Code~10 cookie validation with automatic \texttt{BADCOOKIE} retry (\texttt{rebuild\_badcookie\_retry}); and (5) \texttt{BailiwickFilter}~\cite{elz1997clarifications} sanitization rejecting out-of-bailiwick authority/glue records. \texttt{DnsCookieEngine} supports both RFC~7873 Appendix~B.1 16-byte \texttt{SipHash-2-4}~\cite{aumasson2012siphash} and 24-byte OpenSSL \texttt{HMAC-SHA256} server cookies with timestamp bounds, dual-secret rotation grace, and constant-time comparison. Mismatch-burst alerts (\texttt{under\_race\_attack\_zones}) log attack telemetry without dropping valid cookie-authenticated responses from the authoritative IP.
+
+\section{Empirical Evaluation}
+Benchmarks ran on a 16-core Intel Core Ultra 9 285H (Linux \texttt{7.0.0-44-generic}, Python 3.14.4, OpenSSL C). Live races bound strictly to private \texttt{127.0.0.1} ephemeral UDP sockets, leaving \texttt{wlo1} and \texttt{/etc/resolv.conf} untouched.
+
+\begin{table}[htbp]
+\caption{RFC 1035 Codec \& RFC 7873 Cookie Microbenchmarks (5,000 Iterations)}
+\begin{center}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccc}
+\toprule
+\textbf{Operation} & \textbf{Mean ($\mu$s)} & \textbf{P99 ($\mu$s)} & \textbf{Throughput (ops/s)} \\
+\midrule
+\texttt{DnsWireCodec.encode} (OPT+COOKIE) & 19.99 & 27.10 & 49,221.5 \\
+\texttt{DnsWireCodec.decode} (OPT+COOKIE) & 19.47 & 25.93 & 50,975.0 \\
+\texttt{SipHash-2-4} (24 B, Python) & 16.41 & 19.03 & 60,428.0 \\
+Cookie \texttt{SipHash-2-4} Sign / Verify & 16.80 / 18.18 & 21.70 / 24.29 & 59,110.3 / 54,616.4 \\
+Cookie \texttt{HMAC-SHA256} Sign / Verify & 4.38 / 4.69 & 4.93 / 5.32 & 221,763.1 / 207,706.9 \\
+\bottomrule
+\end{tabular}
+}
+\label{tab:codec}
+\end{center}
+\end{table}
+
+\begin{table}[htbp]
+\caption{Kaminsky Race (200x128 Spoofs) \& Exact-Tuple Oracle Leak (100x32)}
+\begin{center}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Defense Profile} & \textbf{Race Poison} & \textbf{Resolved / Rec.} & \textbf{Val. Mean / P99 ($\mu$s)} & \textbf{Oracle-Leak Poison} \\
+\midrule
+\texttt{baseline\_static} & 100.0\% (200/200) & 0 / 0 & 20.30 / 33.67 & -- \\
+\texttt{rfc5452\_entropy} & 0.5\% (1/200) & 199 / 0 & 16.95 / 30.61 & 100.0\% (100/100) \\
+\texttt{entropy\_plus\_0x20} & 0.0\% (0/200) & 200 / 0 & 16.90 / 30.76 & 0.0\% (0/100) \\
+\texttt{full\_cookie\_shield} & 0.0\% (0/200) & 200 / 1 & 19.86 / 36.47 & 0.0\% (0/100) \\
+\bottomrule
+\end{tabular}
+}
+\label{tab:races}
+\end{center}
+\end{table}
+
+As shown in Tables~\ref{tab:codec} and~\ref{tab:races}, OpenSSL \texttt{HMAC-SHA256} signs and verifies cookies 3.8x faster than pure-Python \texttt{SipHash-2-4}, while \texttt{SipHash-2-4} produces an 8-byte shorter cookie matching RFC~7873 Appendix~B.1. Across 25,600 spoof packets, \texttt{baseline\_static} was poisoned in 200/200 trials and \texttt{rfc5452\_entropy} leaked 1/200 (0.5\%) random collision, whereas \texttt{full\_cookie\_shield} eliminated poisoning (0/200) at 19.86~$\mu$s mean validation latency. Under exact \texttt{(TXID, port)} oracle leaks, \texttt{rfc5452\_entropy} failed in 100/100 trials while \texttt{full\_cookie\_shield} achieved 0/100 poisoning. Finally, across 50 live \texttt{127.0.0.1} UDP loopback race trials (32 spoofs/trial), \texttt{baseline\_static} was poisoned in 50/50 (100.0\%) trials (34.62~$\mu$s mean), whereas \texttt{full\_cookie\_shield} achieved 0/50 (0.0\%) poisoning and 50/50 valid resolutions under both \texttt{SipHash-2-4} (34.34~$\mu$s mean) and \texttt{HMAC-SHA256} (35.85~$\mu$s mean).
+
+\section{Conclusion}
+Combining RFC~5452 entropy, \texttt{0x20} mixed-case validation, RFC~2181 bailiwick filtering, and RFC~7873 DNS Cookies closes both blind Kaminsky collisions and exact-tuple oracle leaks at sub-20~$\mu$s validation cost.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
