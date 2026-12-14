@@ -6,14 +6,22 @@ from dns_cookie_race_shield.blue_engine.dns_shield import (
     DnsCookieEngine,
     ShieldedRecursiveResolver,
 )
+from dns_cookie_race_shield.blue_engine.transport_daemon import (
+    AuthoritativeDualStackDaemon,
+    CaseStrippingForwarderDaemon,
+    assert_isolated_endpoint,
+)
 
 __all__ = [
     "AuthoritativeCookieServer",
+    "AuthoritativeDualStackDaemon",
     "BailiwickFilter",
+    "CaseStrippingForwarderDaemon",
     "Dns0x20Encoder",
     "DnsCookieEngine",
     "DnsWireCodec",
     "ShieldedRecursiveResolver",
+    "assert_isolated_endpoint",
     "decode_qname",
     "encode_qname",
     "siphash24",

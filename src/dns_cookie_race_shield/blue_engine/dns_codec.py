@@ -5,6 +5,7 @@ Zero-dependency RFC 1035 / RFC 6891 / RFC 7873 DNS wire codec and SipHash-2-4 PR
 from __future__ import annotations
 
 import ipaddress
+import socket
 import struct
 from typing import Dict, List, Optional, Tuple
 
@@ -25,6 +26,7 @@ _DNS_HEADER_STRUCT = struct.Struct("!HHHHHH")
 _QUESTION_TAIL_STRUCT = struct.Struct("!HH")
 _RR_TAIL_STRUCT = struct.Struct("!HHIH")
 _EDNS_OPT_STRUCT = struct.Struct("!HH")
+_TCP_LEN_STRUCT = struct.Struct("!H")
 _MASK64 = 0xFFFFFFFFFFFFFFFF
 
 
@@ -205,9 +207,14 @@ class DnsWireCodec:
             return encode_qname(rr.parsed_value, comp, base_offset=rdata_offset)
         if rr.rtype == DnsRecordType.TXT and rr.parsed_value is not None:
             raw = rr.parsed_value.encode("utf-8")
-            if len(raw) > 255:
-                raise ValueError("Single TXT chunk exceeds 255 bytes")
-            return bytes([len(raw)]) + raw
+            if not raw:
+                return b"\x00"
+            chunks = bytearray()
+            for off in range(0, len(raw), 255):
+                seg = raw[off : off + 255]
+                chunks.append(len(seg))
+                chunks.extend(seg)
+            return bytes(chunks)
         if rr.rtype == DnsRecordType.OPT:
             return rr.rdata
         raise ValueError(f"Cannot encode RDATA for type {rr.rtype}")
@@ -343,9 +350,16 @@ class DnsWireCodec:
                 elif rtype in (DnsRecordType.NS, DnsRecordType.CNAME):
                     parsed_value, _ = decode_qname(packet, rdata_start)
                 elif rtype == DnsRecordType.TXT and rdlength >= 1:
-                    txt_len = rdata[0]
-                    if 1 + txt_len <= rdlength:
-                        parsed_value = rdata[1 : 1 + txt_len].decode("utf-8", errors="replace")
+                    chunks: List[bytes] = []
+                    txt_pos = 0
+                    while txt_pos < rdlength:
+                        txt_len = rdata[txt_pos]
+                        txt_pos += 1
+                        if txt_pos + txt_len > rdlength:
+                            break
+                        chunks.append(rdata[txt_pos : txt_pos + txt_len])
+                        txt_pos += txt_len
+                    parsed_value = b"".join(chunks).decode("utf-8", errors="replace")
                 elif rtype == DnsRecordType.OPT:
                     ext_rcode = (ttl >> 24) & 0xFF
                     edns_cookie = DnsWireCodec._decode_opt_cookie(rdata)
@@ -381,3 +395,41 @@ class DnsWireCodec:
             authorities=authorities,
             additionals=additionals,
         )
+
+    @staticmethod
+    def encode_tcp(msg: DnsMessage, compress: bool = True) -> bytes:
+        """Encodes a DNS message with a 2-byte big-endian RFC 7766 TCP length prefix."""
+        wire = DnsWireCodec.encode(msg, compress=compress)
+        return _TCP_LEN_STRUCT.pack(len(wire)) + wire
+
+    @staticmethod
+    def decode_tcp(framed: bytes) -> Tuple[DnsMessage, int]:
+        """Decodes a length-prefixed RFC 7766 TCP DNS frame and returns (DnsMessage, bytes_consumed)."""
+        if len(framed) < 2:
+            raise ValueError("Truncated TCP DNS length prefix")
+        (msg_len,) = _TCP_LEN_STRUCT.unpack_from(framed, 0)
+        if msg_len < DNS_HEADER_SIZE or 2 + msg_len > len(framed):
+            raise ValueError("Invalid or incomplete TCP DNS frame")
+        return DnsWireCodec.decode(framed[2 : 2 + msg_len]), 2 + msg_len
+
+    @staticmethod
+    def recv_exact(sock: socket.socket, nbytes: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < nbytes:
+            chunk = sock.recv(nbytes - len(buf))
+            if not chunk:
+                raise EOFError("Stream closed before reading full DNS TCP frame")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    @classmethod
+    def recv_tcp_wire(cls, sock: socket.socket, max_frame_bytes: int = 65535) -> bytes:
+        hdr = cls.recv_exact(sock, 2)
+        (msg_len,) = _TCP_LEN_STRUCT.unpack(hdr)
+        if msg_len < DNS_HEADER_SIZE or msg_len > max_frame_bytes:
+            raise ValueError(f"Invalid TCP DNS frame length: {msg_len}")
+        return cls.recv_exact(sock, msg_len)
+
+    @staticmethod
+    def send_tcp_wire(sock: socket.socket, wire: bytes) -> None:
+        sock.sendall(_TCP_LEN_STRUCT.pack(len(wire)) + wire)

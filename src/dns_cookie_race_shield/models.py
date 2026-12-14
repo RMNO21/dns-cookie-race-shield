@@ -59,6 +59,8 @@ class RejectionReason(str, Enum):
     COOKIE_MISMATCH = "cookie_mismatch"
     COOKIE_EXPIRED = "cookie_expired"
     BADCOOKIE_CHALLENGE = "badcookie_challenge"
+    TCP_TRUNCATION_FALLBACK = "tcp_truncation_fallback"
+    OX20_DOWNGRADE_BLOCKED = "ox20_downgrade_blocked"
     RACE_THRESHOLD_ALERT = "race_threshold_alert"
 
 
@@ -122,6 +124,9 @@ class PendingQueryState:
     client_cookie: Optional[bytes]
     created_ns: int
     retries: int = 0
+    ox20_enabled: bool = True
+    via_tcp: bool = False
+    had_badcookie_retry: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,6 +145,8 @@ class ValidationDecision:
     reason: RejectionReason
     cached_records: int = 0
     badcookie_retry_needed: bool = False
+    tcp_fallback_needed: bool = False
+    ox20_fallback_needed: bool = False
     server_cookie_learned: Optional[bytes] = None
     latency_us: float = 0.0
 
@@ -151,6 +158,12 @@ class ResolverTelemetry:
     responses_accepted: int = 0
     badcookie_challenges: int = 0
     badcookie_recoveries: int = 0
+    tcp_fallbacks: int = 0
+    tcp_recoveries: int = 0
+    spoofed_tc_rejected: int = 0
+    ox20_downgrade_fallbacks: int = 0
+    ox20_downgrade_recoveries: int = 0
+    ox20_downgrade_blocked: int = 0
     cache_poison_hits: int = 0
     race_alerts_triggered: int = 0
     rejected_by_reason: Dict[str, int] = field(default_factory=dict)
@@ -182,3 +195,49 @@ class WireCodecBenchmarkPoint:
     mean_us: float
     p99_us: float
     throughput_ops_s: float
+
+
+@dataclass(frozen=True)
+class ForwarderStripReport:
+    forwarder_mode: str
+    profile: str
+    ox20_fallback_mode: str
+    oracle_tuple_leak: bool
+    trials: int
+    spoofs_per_trial: int
+    poisoned_trials: int
+    poison_rate_pct: float
+    legitimate_resolved: int
+    availability_pct: float
+    ox20_fallbacks: int
+    ox20_downgrade_blocked: int
+    mean_validation_us: float
+    rejected_breakdown: Dict[str, int]
+
+
+@dataclass(frozen=True)
+class MultiResolverStressReport:
+    transport: str
+    profile: str
+    cookie_algorithm: str
+    forwarder_mode: str
+    worker_count: int
+    queries_per_worker: int
+    total_queries: int
+    legitimate_resolved: int
+    availability_pct: float
+    poisoned_trials: int
+    poison_rate_pct: float
+    badcookie_recoveries: int
+    tcp_fallbacks: int
+    tcp_recoveries: int
+    spoofed_tc_blocked: int
+    ox20_downgrades: int
+    total_spoofs_sent: int
+    wall_time_s: float
+    throughput_qps: float
+    mean_rtt_us: float
+    p50_rtt_us: float
+    p95_rtt_us: float
+    p99_rtt_us: float
+    rejected_breakdown: Dict[str, int]
