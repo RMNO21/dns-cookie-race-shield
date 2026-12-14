@@ -33,7 +33,7 @@ We consider an off-path adversary $\mathcal{A}$ capable of: (1) inducing cache m
 \section{Layered Protocol \& Defense Architecture}
 \texttt{DnsWireCodec} provides zero-dependency RFC~1035 framing, RFC~6891~\cite{damas2013edns0} \texttt{OPT} records (\texttt{TYPE=41}, 12-bit extended RCODE \texttt{BADCOOKIE=23}), cyclic pointer-loop rejection, and exact-case label compression so \texttt{0x20} casing~\cite{vixie2008dns0x20} is preserved on the wire.
 
-\texttt{ShieldedRecursiveResolver} enforces five ordered gates prior to cache insertion: (1) wire/flag integrity; (2) RFC~5452 CSPRNG 16-bit TXID, ephemeral UDP port (\texttt{[1024, 65535]}), and tuple binding; (3) \texttt{Dns0x20Encoder} exact bit-5 case echo; (4) RFC~7873~\cite{eastlake2016dnscookies} EDNS(0) Option Code~10 cookie validation with automatic \texttt{BADCOOKIE} retry (\texttt{rebuild\_badcookie\_retry}); and (5) \texttt{BailiwickFilter}~\cite{elz1997clarifications} sanitization rejecting out-of-bailiwick authority/glue records. \texttt{DnsCookieEngine} supports both RFC~7873 Appendix~B.1 16-byte \texttt{SipHash-2-4}~\cite{aumasson2012siphash} and 24-byte OpenSSL \texttt{HMAC-SHA256} server cookies with timestamp bounds, dual-secret rotation grace, and constant-time comparison. Mismatch-burst alerts (\texttt{under\_race\_attack\_zones}) log attack telemetry without dropping valid cookie-authenticated responses from the authoritative IP.
+\texttt{ShieldedRecursiveResolver} enforces six ordered gates prior to cache insertion: (1) wire/flag integrity; (2) RFC~5452 CSPRNG 16-bit TXID, ephemeral UDP port (\texttt{[1024, 65535]}), and tuple binding; (3) \texttt{Dns0x20Encoder} exact bit-5 case echo with optional cookie-guarded downgrade (\texttt{rebuild\_0x20\_fallback\_query}); (4) RFC~7873~\cite{eastlake2016dnscookies} EDNS(0) Option Code~10 cookie validation with automatic \texttt{BADCOOKIE} retry over UDP (\texttt{rebuild\_badcookie\_retry}) and RFC~7873 Section~5.3 bypass over TCP~\cite{dickinson2016dnstcp}; (5) authenticated \texttt{TC=1} TCP/stream fallback (\texttt{rebuild\_tcp\_fallback\_query}) executed strictly after cookie verification so forged \texttt{TC=1} frames are dropped pre-TCP; and (6) \texttt{BailiwickFilter}~\cite{elz1997clarifications} sanitization rejecting out-of-bailiwick authority/glue records. \texttt{AuthoritativeDualStackDaemon} and \texttt{CaseStrippingForwarderDaemon} expose concurrent \texttt{127.0.0.1} UDP/TCP and \texttt{AF\_UNIX} \texttt{SOCK\_DGRAM}/\texttt{SOCK\_STREAM} endpoints via \texttt{selectors.DefaultSelector}. \texttt{DnsCookieEngine} supports both RFC~7873 Appendix~B.1 16-byte \texttt{SipHash-2-4}~\cite{aumasson2012siphash} and 24-byte OpenSSL \texttt{HMAC-SHA256} server cookies with timestamp bounds, dual-secret rotation grace, and constant-time comparison. Mismatch-burst alerts (\texttt{under\_race\_attack\_zones}) log attack telemetry without dropping valid cookie-authenticated responses from the authoritative IP.
 
 \section{Empirical Evaluation}
 Benchmarks ran on a 16-core Intel Core Ultra 9 285H (Linux \texttt{7.0.0-44-generic}, Python 3.14.4, OpenSSL C). Live races bound strictly to private \texttt{127.0.0.1} ephemeral UDP sockets, leaving \texttt{wlo1} and \texttt{/etc/resolv.conf} untouched.
@@ -78,6 +78,28 @@ Cookie \texttt{HMAC-SHA256} Sign / Verify & 4.38 / 4.69 & 4.93 / 5.32 & 221,763.
 \end{table}
 
 As shown in Tables~\ref{tab:codec} and~\ref{tab:races}, OpenSSL \texttt{HMAC-SHA256} signs and verifies cookies 3.8x faster than pure-Python \texttt{SipHash-2-4}, while \texttt{SipHash-2-4} produces an 8-byte shorter cookie matching RFC~7873 Appendix~B.1. Across 25,600 spoof packets, \texttt{baseline\_static} was poisoned in 200/200 trials and \texttt{rfc5452\_entropy} leaked 1/200 (0.5\%) random collision, whereas \texttt{full\_cookie\_shield} eliminated poisoning (0/200) at 19.86~$\mu$s mean validation latency. Under exact \texttt{(TXID, port)} oracle leaks, \texttt{rfc5452\_entropy} failed in 100/100 trials while \texttt{full\_cookie\_shield} achieved 0/100 poisoning. Finally, across 50 live \texttt{127.0.0.1} UDP loopback race trials (32 spoofs/trial), \texttt{baseline\_static} was poisoned in 50/50 (100.0\%) trials (34.62~$\mu$s mean), whereas \texttt{full\_cookie\_shield} achieved 0/50 (0.0\%) poisoning and 50/50 valid resolutions under both \texttt{SipHash-2-4} (34.34~$\mu$s mean) and \texttt{HMAC-SHA256} (35.85~$\mu$s mean).
+
+\begin{table}[htbp]
+\caption{0x20-Stripping Forwarder Matrix (100 Trials x 32 Spoofs/Trial)}
+\begin{center}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Profile / Fallback Policy} & \textbf{Oracle Leak} & \textbf{Poison Rate} & \textbf{Availability} & \textbf{Mean Val. ($\mu$s)} \\
+\midrule
+\texttt{entropy\_plus\_0x20} (\texttt{strict}) & No & 0.0\% (0/100) & 0.0\% (0/100) & 13.15 \\
+\texttt{entropy\_plus\_0x20} (\texttt{naive\_downgrade}) & No & 0.0\% (0/100) & 100.0\% (100/100) & 8.78 \\
+\texttt{entropy\_plus\_0x20} (\texttt{naive\_downgrade}) & Yes & 100.0\% (100/100) & 0.0\% (0/100) & 9.17 \\
+\texttt{full\_cookie\_shield} (\texttt{cookie\_guarded}) & No & 0.0\% (0/100) & 100.0\% (100/100) & 10.34 \\
+\texttt{full\_cookie\_shield} (\texttt{cookie\_guarded}) & Yes & 0.0\% (0/100) & 100.0\% (100/100) & 10.42 \\
+\bottomrule
+\end{tabular}
+}
+\label{tab:strip}
+\end{center}
+\end{table}
+
+Table~\ref{tab:strip} quantifies the security-versus-availability dilemma behind \texttt{0x20}-stripping middleboxes: strict \texttt{0x20} loses all availability (0/100), while naive unauthenticated downgrade collapses to 100/100 poisoning under \texttt{(TXID, port)} oracle leaks. Cookie-guarded fallback in \texttt{full\_cookie\_shield} sustains 100/100 availability and 0/100 poisoning even when \texttt{(TXID, port)} is leaked (10.42~$\mu$s mean validation). Under 8-worker concurrent stress (200 queries, 25\% oversized \texttt{TXT} triggering \texttt{TC=1}, 16 spoofs/query with forged \texttt{TC=1}), \texttt{full\_cookie\_shield} achieved 0/200 poisoning, 100.0\% availability, 56/56 \texttt{TC=1} stream recoveries, and 2,400 forged \texttt{TC=1} packets blocked pre-TCP across both \texttt{127.0.0.1} UDP/TCP (175.9~qps \texttt{SipHash-2-4}, 168.5~qps \texttt{HMAC-SHA256}) and \texttt{AF\_UNIX} (191.8~qps \texttt{SipHash-2-4}, 166.4~qps \texttt{HMAC-SHA256}), scaling to 435.8~qps at $w=8$ on \texttt{127.0.0.1} and 418.9~qps at $w=4$ on \texttt{AF\_UNIX} across 160-query concurrency sweeps.
 
 \section{Conclusion}
 Combining RFC~5452 entropy, \texttt{0x20} mixed-case validation, RFC~2181 bailiwick filtering, and RFC~7873 DNS Cookies closes both blind Kaminsky collisions and exact-tuple oracle leaks at sub-20~$\mu$s validation cost.

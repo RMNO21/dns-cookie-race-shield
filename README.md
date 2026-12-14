@@ -2,7 +2,7 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](https://www.python.org/)
-[![Tests: 6 Passing](https://img.shields.io/badge/Tests-6_Passing-success.svg)](tests/)
+[![Tests: 13 Passing](https://img.shields.io/badge/Tests-13_Passing-success.svg)](tests/)
 
 **DNS-Cookie-Race-Shield** implements and benchmarks an adversarial Red/Blue DNS protocol defense against Kaminsky-style fast-race cache poisoning, `(TXID, source-port)` tuple leaks, and out-of-bailiwick glue injection over isolated `127.0.0.1` loopback UDP sockets.
 
@@ -17,11 +17,12 @@ flowchart LR
 
 - **Red Engine (`src/dns_cookie_race_shield/red_engine/`)**:
   - `KaminskyRaceSpoofer`: Generates randomized-subdomain cache-miss probes, forged `NS` delegations, out-of-bailiwick glue `A` payloads, `(TXID, port)` bursts, exact-tuple oracle-leak attacks, and forged EDNS(0) DNS Cookie packets.
-  - `DnsRaceEvaluator` & `IsolatedLoopbackDnsHarness`: Benchmarks multi-trial Kaminsky sweeps across four `DefenseProfile` tiers and runs live kernel `127.0.0.1` loopback UDP races on ephemeral high ports without touching host interfaces or `/etc/resolv.conf`.
+  - `DnsRaceEvaluator`, `IsolatedLoopbackDnsHarness`, `ForwarderStripEvaluator` & `MultiResolverStressHarness`: Benchmarks multi-trial Kaminsky sweeps, `0x20`-stripping middlebox downgrade trade-offs, and concurrent multi-worker races across `127.0.0.1` UDP/TCP and `AF_UNIX` `SOCK_DGRAM`/`SOCK_STREAM` sockets with forged `TC=1` injection without touching host interfaces or `/etc/resolv.conf`.
 - **Blue Engine (`src/dns_cookie_race_shield/blue_engine/`)**:
-  - `DnsWireCodec` & `siphash24`: Zero-dependency RFC 1035 wire parser/serializer with cycle-guarded pointer decompression, exact-case label compression, RFC 6891 `OPT` (`BADCOOKIE = 23`), RFC 7873 Option Code `10`, and verified `SipHash-2-4`.
+  - `DnsWireCodec` & `siphash24`: Zero-dependency RFC 1035 wire parser/serializer with cycle-guarded pointer decompression, exact-case label compression, multi-chunk `TXT` RDATA, RFC 7766 `!H` TCP stream framing, RFC 6891 `OPT` (`BADCOOKIE = 23`), RFC 7873 Option Code `10`, and verified `SipHash-2-4`.
   - `Dns0x20Encoder` & `BailiwickFilter`: `draft-vixie-dnsext-dns0x20` bit-5 randomization/verification and RFC 2181/5452 bailiwick sanitization.
-  - `DnsCookieEngine`, `AuthoritativeCookieServer` & `ShieldedRecursiveResolver`: RFC 7873 Client/Server Cookie generation and constant-time validation (`siphash24` 16 B and OpenSSL `hmac_sha256` 24 B) with dual-secret rotation grace, `BADCOOKIE` (`RCODE 23`) challenge recovery, and mismatch-burst anomaly tracking.
+  - `DnsCookieEngine`, `AuthoritativeCookieServer` & `ShieldedRecursiveResolver`: RFC 7873 Client/Server Cookie generation and constant-time validation (`siphash24` 16 B and OpenSSL `hmac_sha256` 24 B) with dual-secret rotation grace, `BADCOOKIE` (`RCODE 23`) challenge recovery, cookie-guarded `0x20` fallback, and authenticated `TC=1` TCP truncation fallback.
+  - `AuthoritativeDualStackDaemon` & `CaseStrippingForwarderDaemon`: Non-blocking `selectors.DefaultSelector` UDP/TCP and `AF_UNIX` daemons guarded by `assert_isolated_endpoint`.
 
 ## Stage 1 Empirical Results (Linux 7.0.0-44-generic / OpenSSL C)
 
@@ -35,10 +36,22 @@ flowchart LR
 - **Cookie PRF Microbenchmarks (5,000 ops)**: OpenSSL `HMAC-SHA256` (24 B) signed in **4.38 us** and verified in **4.69 us** (`207,706.9 ops/s`); pure-Python `SipHash-2-4` (16 B, RFC 7873 Appendix B.1) signed in **16.80 us** and verified in **18.18 us** (`54,616.4 ops/s`).
 - **Live Isolated `127.0.0.1` Loopback UDP Race (50 trials, 32 spoofs/trial)**: `baseline_static` suffered **50/50 (100.0%)** poisoning (`34.62 us` mean), whereas `full_cookie_shield` achieved **0/50 (0.0%)** poisoning and **50/50** resolutions under both `siphash24` (`34.34 us`) and `hmac_sha256` (`35.85 us`).
 
+## Stage 2 Empirical Results (`0x20`-Stripping Forwarders & Multi-Resolver TCP/AF_UNIX Stress)
+
+| Profile / Fallback Policy | Forwarder Mode | Oracle Leak | Poison Rate | Availability | Mean Validation |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `entropy_plus_0x20` (`strict`) | `strip_lowercase` | No | **0.0%** (0/100) | **0.0%** (0/100) | 13.15 us |
+| `entropy_plus_0x20` (`naive_downgrade`) | `strip_lowercase` | Yes | **100.0%** (100/100) | **0.0%** (0/100) | 9.17 us |
+| `full_cookie_shield` (`cookie_guarded`) | `strip_lowercase` | Yes | **0.0%** (0/100) | **100.0%** (100/100) | 10.42 us |
+
+- **8-Worker Concurrent Socket Stress (200 queries, 25% `TC=1` oversized `TXT`, 16 spoofs/query w/ forged `TC=1`)**: Behind `strip_lowercase`, `entropy_plus_0x20` (`strict`) dropped to **0.0%** availability, whereas `full_cookie_shield` (`cookie_guarded`) achieved **0/200 (0.0%)** poisoning, **100.0%** availability, **56/56** `TC=1` TCP recoveries, and **2,400** forged `TC=1` packets blocked pre-TCP across both `127.0.0.1` UDP/TCP (`175.9 qps` `siphash24`, `168.5 qps` `hmac_sha256`) and `AF_UNIX` (`191.8 qps` `siphash24`, `166.4 qps` `hmac_sha256`).
+- **Concurrency Scaling (`w=1..16`, `160` queries, `full_cookie_shield` + `hmac_sha256`)**: Throughput scaled from `244.4 qps` (`w=1`) to `435.8 qps` (`w=8`) on `127.0.0.1` UDP/TCP and from `259.5 qps` (`w=1`) to `418.9 qps` (`w=4`) / `403.1 qps` (`w=8`) on `AF_UNIX`, sustaining **0** poisonings and **100.0%** availability across all worker counts.
+
 ## Quick Start
 ```bash
 pytest -v
 PYTHONPATH=src python3 benchmarks/benchmark_stage1_dns.py
+PYTHONPATH=src python3 benchmarks/benchmark_stage2_multi_resolver.py
 ```
 
 ## Documentation

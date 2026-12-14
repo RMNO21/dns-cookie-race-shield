@@ -32,8 +32,9 @@ We model an off-path adversary $\mathcal{A}$ capable of:
 1. **Wire & Flag Validation**: Rejects malformed frames (`MALFORMED_WIRE`) and inbound non-response packets (`NOT_RESPONSE`).
 2. **RFC 5452 Tuple Binding**: Matches `(txid, dest_port, canonical_qname, qtype, server_ip, server_port)` against `PendingQueryState` (`TXID_MISMATCH`, `PORT_MISMATCH`, `TUPLE_MISMATCH`).
 3. **`draft-vixie-dnsext-dns0x20` Mixed-Case Verification**: Randomizes bit-5 casing across all ASCII letters in outbound queries (`Dns0x20Encoder`), adding $b_{0\text{x}20}$ bits of per-query entropy and dropping canonicalized spoofs (`CASE_0X20_MISMATCH`).
-4. **RFC 7873 Cryptographic DNS Cookies & `BADCOOKIE` Recovery**: `DnsCookieEngine` attaches an 8-byte `SipHash-2-4` Client Cookie (`SipHash(K_client, server_ip || client_ip)`) and any cached Server Cookie via EDNS(0) Option Code `10`. Server Cookies pack `version=1 (1 B) || reserved (3 B) || timestamp (4 B)` followed by either an 8-byte `SipHash-2-4` tag (16 B total per RFC 7873 Appendix B.1) or a 16-byte truncated OpenSSL `HMAC-SHA256` tag (24 B total), verified in constant time (`hmac.compare_digest`) with dual-secret rotation grace and `max_cookie_age_s` freshness bounds. Upon receiving `RCODE=23 (BADCOOKIE)` from `AuthoritativeCookieServer`, the resolver caches the signed Server Cookie and retries with a fresh `(TXID, port)` pair (`rebuild_badcookie_retry`). To prevent attacker-induced denial of service, mismatch-burst alerts (`under_race_attack_zones`) record anomaly telemetry without dropping valid cookie-authenticated traffic from the authoritative IP.
-5. **RFC 2181 / RFC 5452 Bailiwick Glue Sanitization**: `BailiwickFilter` drops responses containing any Authority or Additional record outside `zone_apex` (`OUT_OF_BAILIWICK_GLUE`).
+4. **RFC 7873 Cryptographic DNS Cookies & `BADCOOKIE` Recovery**: `DnsCookieEngine` attaches an 8-byte `SipHash-2-4` Client Cookie (`SipHash(K_client, server_ip || client_ip)`) and any cached Server Cookie via EDNS(0) Option Code `10`. Server Cookies pack `version=1 (1 B) || reserved (3 B) || timestamp (4 B)` followed by either an 8-byte `SipHash-2-4` tag (16 B total per RFC 7873 Appendix B.1) or a 16-byte truncated OpenSSL `HMAC-SHA256` tag (24 B total), verified in constant time (`hmac.compare_digest`) with dual-secret rotation grace and `max_cookie_age_s` freshness bounds. Upon receiving `RCODE=23 (BADCOOKIE)` from `AuthoritativeCookieServer` over UDP, the resolver caches the signed Server Cookie and retries with a fresh `(TXID, port)` pair (`rebuild_badcookie_retry`). Over TCP (RFC 7766), `AuthoritativeCookieServer` omits `BADCOOKIE` per RFC 7873 Section 5.3 because the TCP handshake already validates source reachability. To prevent attacker-induced denial of service, mismatch-burst alerts (`under_race_attack_zones`) record anomaly telemetry without dropping valid cookie-authenticated traffic from the authoritative IP.
+5. **Cookie-Guarded `0x20` Fallback & `TC=1` Truncation Ordering**: When legacy forwarders normalize `QNAME` casing (`CaseStrippingForwarderDaemon`), strict `0x20` drops legitimate replies, whereas unauthenticated lowercase fallback re-exposes the resolver to `(TXID, port)` leaks. In `cookie_guarded` mode, `ShieldedRecursiveResolver` permits a canonical lowercase retry (`rebuild_0x20_fallback_query`) only if the inbound packet carries a verified 64-bit Client Cookie. Similarly, `TC=1` truncation triggers `!H`-prefixed TCP or `AF_UNIX SOCK_STREAM` fallback (`rebuild_tcp_fallback_query`) strictly after tuple, `0x20`, and cookie authentication so forged `TC=1` packets are dropped pre-TCP (`spoofed_tc_rejected`).
+6. **RFC 2181 / RFC 5452 Bailiwick Glue Sanitization**: `BailiwickFilter` drops responses containing any Authority or Additional record outside `zone_apex` (`OUT_OF_BAILIWICK_GLUE`).
 
 ---
 
@@ -70,6 +71,27 @@ Across 50 live kernel UDP race trials (32 concurrent spoof datagrams per trial o
 - **`rfc5452_entropy` (`siphash24`)**: **0/50 (0.0%)** poisoned, 50/50 resolved (`mean=40.94` $\mu$s, `P99=114.38` $\mu$s).
 - **`full_cookie_shield` (`siphash24`)**: **0/50 (0.0%)** poisoned, 50/50 resolved, 1 `BADCOOKIE` bootstrap recovery (`mean=34.34` $\mu$s, `P99=144.08` $\mu$s).
 - **`full_cookie_shield` (`hmac_sha256`)**: **0/50 (0.0%)** poisoned, 50/50 resolved, 1 `BADCOOKIE` bootstrap recovery (`mean=35.85` $\mu$s, `P99=141.85` $\mu$s).
+
+### 3.4 `0x20`-Stripping Forwarders & Multi-Resolver TCP/`AF_UNIX` Stress
+To evaluate middlebox interference and concurrent socket contention, we deployed `AuthoritativeDualStackDaemon` (non-blocking `selectors.DefaultSelector` with `max_udp_payload=512` B) fronted by `CaseStrippingForwarderDaemon` over both `127.0.0.1` UDP/TCP and private `AF_UNIX` `SOCK_DGRAM`/`SOCK_STREAM` sockets.
+
+| Profile / Fallback Policy | Forwarder Mode | Oracle Leak | Poison Rate | Availability | Mean Val. ($\mu$s) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `entropy_plus_0x20` (`strict`) | `strip_lowercase` | No | **0.0%** (0/100) | **0.0%** (0/100) | 13.15 |
+| `entropy_plus_0x20` (`naive_downgrade`) | `strip_lowercase` | No | **0.0%** (0/100) | **100.0%** (100/100) | 8.78 |
+| `entropy_plus_0x20` (`naive_downgrade`) | `strip_lowercase` | Yes | **100.0%** (100/100) | **0.0%** (0/100) | 9.17 |
+| `full_cookie_shield` (`cookie_guarded`) | `strip_lowercase` | No | **0.0%** (0/100) | **100.0%** (100/100) | 10.34 |
+| `full_cookie_shield` (`cookie_guarded`) | `strip_lowercase` | Yes | **0.0%** (0/100) | **100.0%** (100/100) | 10.42 |
+
+Strict `0x20` lost all availability (0/100) behind a case-normalizing middlebox, while naive unauthenticated fallback collapsed to **100/100 (100.0%)** poisoning once `(TXID, port)` was leaked. Cookie-guarded fallback under `full_cookie_shield` preserved **100.0%** resolution availability and **0.0%** poisoning even under exact `(TXID, port)` oracle leaks (`10.42` $\mu$s mean validation).
+
+Under 8-worker concurrent socket stress (200 queries, 25% oversized `TXT` payloads forcing `TC=1`, 16 concurrent spoofs per query with forged `TC=1` flags):
+- `baseline_static` (`127.0.0.1`, transparent) suffered **200/200 (100.0%)** poisoning (`657.1 qps`).
+- `rfc5452_entropy` (`127.0.0.1`, transparent) resolved **100.0%** with **56/56** `TC=1` TCP recoveries and **1,200** forged `TC=1` packets blocked (`457.9 qps`, `P50=16.07` ms, `P99=39.76` ms).
+- `entropy_plus_0x20` (`strict`, `strip_lowercase`) failed **0.0%** availability.
+- `full_cookie_shield` (`cookie_guarded`, `strip_lowercase`) sustained **0/200 (0.0%)** poisoning, **100.0%** availability, **56/56** `TC=1` stream recoveries, and **2,400** forged `TC=1` packets blocked pre-TCP across `127.0.0.1` (`175.9 qps` `siphash24`, `168.5 qps` `hmac_sha256`) and `AF_UNIX` (`191.8 qps` `siphash24`, `166.4 qps` `hmac_sha256`).
+
+Across worker concurrency scaling sweeps ($w \in \{1, 4, 8, 16\}$, 160 queries, 25% `TC=1`, `full_cookie_shield` + `HMAC-SHA256`), aggregate throughput increased from `244.4 qps` ($w=1$, `P50=3.74` ms) to `435.8 qps` ($w=8$, `P50=16.22` ms) and `416.3 qps` ($w=16$, `P50=32.70` ms) on `127.0.0.1`, and from `259.5 qps` ($w=1$, `P50=3.70` ms) to `418.9 qps` ($w=4$, `P50=8.26` ms) and `403.1 qps` ($w=8$, `P50=17.74` ms) on `AF_UNIX`, with **0** poisonings and **100.0%** availability at every concurrency tier.
 
 ---
 
