@@ -23,3 +23,14 @@ Incoming UDP datagrams pass through sequential validation gates prior to cache i
 
 ## Dual-Stack Isolated Daemons & Host Network Safety (`transport_daemon.py`)
 `AuthoritativeDualStackDaemon` serves concurrent datagram (`UDP` / `AF_UNIX SOCK_DGRAM`) and `!H`-framed stream (`TCP` / `AF_UNIX SOCK_STREAM`) sockets inside a non-blocking `selectors.DefaultSelector` event loop, optionally fronted by `CaseStrippingForwarderDaemon`. `assert_isolated_endpoint` enforces that all `AF_INET` sockets bind strictly to `127.0.0.1` and all `AF_UNIX` paths reside inside the system temporary directory, leaving `wlo1`, default routes, and `/etc/resolv.conf` untouched.
+
+## Adaptive Anti-Race Escalation & Key Rotation (`dns_shield.py`)
+1. **`NORMAL <-> ELEVATED` Escalation State Machine**: When `adaptive_escalation=True` and mismatch bursts (`TXID_MISMATCH`, `PORT_MISMATCH`, `CASE_0X20_MISMATCH`, `COOKIE_MISMATCH`, `COOKIE_MISSING`) for an authoritative peer reach `burst_quarantine_threshold`, `ShieldedRecursiveResolver` transitions that peer to `ELEVATED`. While elevated, it rotates away from probed UDP source ports (`probed_ports`), enforces strict `0x20` matching over UDP unless a Server Cookie is present (`strict_0x20_during_race`), and optionally upgrades outbound queries to TCP (`escalate_to_tcp_on_race`).
+2. **Self-Healing Cooldown**: After `cooldown_clean_responses` consecutive authenticated clean responses without intervening mismatches, the resolver resets the burst counter and transitions the peer back to `NORMAL`.
+3. **Dual-Secret Key Rotation**: `DnsCookieEngine.rotate_server_secret()` increments `server_key_epoch` and preserves `_prev_server_secret` as a single-epoch grace window. `AuthoritativeCookieServer` accepts `E-1` cookies without interruption and issues fresh `E` cookies (`server_cookie_grace_refreshes`). Evicted `E-2` cookies fall back to `BADCOOKIE` recovery.
+
+## Amplification & Reflection Rate Guard (`rate_guard.py`)
+`DnsAmplificationRateGuard` implements RFC 7873 Section 5.4 reflection protection over UDP with three isolated controls:
+1. **Separated Unauthenticated/Authenticated Prefix Buckets**: Unauthenticated queries (`valid_sc == False`) draw from a strict per-prefix (`/24` IPv4, `/48` IPv6) `unauth_rps`/`unauth_burst` bucket, preventing spoofed-IP reflection floods from starving cookie-authenticated clients on the same subnet.
+2. **Identical-Tuple RRL**: Authenticated queries still enforce a per-`(prefix, qname, qtype)` bucket (`rrl_tuple_rps`/`rrl_tuple_burst`) so replayed harvested Server Cookies cannot sustain large `TXT`/`ANY` amplification.
+3. **Probabilistic `TC=1` Slip & Silent Drop**: Excess UDP queries emit an empty header-only `TC=1` slip response every `slip_ratio` packets (`SLIP_TC`) to force genuine clients onto source-verifying TCP, and silently drop (`b""`) the remaining flood packets. TCP queries bypass UDP rate limits (`tcp_source_verified`).

@@ -36,6 +36,11 @@ We model an off-path adversary $\mathcal{A}$ capable of:
 5. **Cookie-Guarded `0x20` Fallback & `TC=1` Truncation Ordering**: When legacy forwarders normalize `QNAME` casing (`CaseStrippingForwarderDaemon`), strict `0x20` drops legitimate replies, whereas unauthenticated lowercase fallback re-exposes the resolver to `(TXID, port)` leaks. In `cookie_guarded` mode, `ShieldedRecursiveResolver` permits a canonical lowercase retry (`rebuild_0x20_fallback_query`) only if the inbound packet carries a verified 64-bit Client Cookie. Similarly, `TC=1` truncation triggers `!H`-prefixed TCP or `AF_UNIX SOCK_STREAM` fallback (`rebuild_tcp_fallback_query`) strictly after tuple, `0x20`, and cookie authentication so forged `TC=1` packets are dropped pre-TCP (`spoofed_tc_rejected`).
 6. **RFC 2181 / RFC 5452 Bailiwick Glue Sanitization**: `BailiwickFilter` drops responses containing any Authority or Additional record outside `zone_apex` (`OUT_OF_BAILIWICK_GLUE`).
 
+### 2.3 Adaptive Anti-Race Escalation & Reflection Rate Guard
+When `adaptive_escalation` is enabled on `ShieldedRecursiveResolver`, mismatch bursts exceeding `burst_quarantine_threshold` transition the target authoritative peer from `NORMAL` to `ELEVATED`. In `ELEVATED` state, the resolver avoids recently probed UDP source ports, disables `0x20` downgrade over UDP unless a valid Server Cookie is present (`strict_0x20_during_race`), and optionally upgrades outbound resolution to TCP (`escalate_to_tcp_on_race`). After `cooldown_clean_responses` consecutive clean responses, the state machine resets burst counters and returns to `NORMAL`.
+
+On the authoritative side, `DnsAmplificationRateGuard` implements RFC 7873 Section 5.4 reflection mitigation over UDP via three mechanisms: (1) separated unauthenticated (`unauth_rps`/`unauth_burst`) and authenticated (`auth_rps`/`auth_burst`) prefix token buckets (`/24` IPv4, `/48` IPv6) so spoofed-IP floods never starve genuine cookie-bearing clients on the same prefix; (2) per-`(prefix, qname, qtype)` identical-tuple RRL throttling (`rrl_tuple_rps`) to clamp replayed harvested cookies; and (3) a `SLIP_TC` stride (`slip_ratio=4`) emitting header-only `TC=1` truncation slips while silently dropping (`b""`) remaining excess flood frames. Cookie-less UDP queries against a server enforcing `require_server_cookie=True` receive compact header-only `TC=1` responses rather than full answers.
+
 ---
 
 ## 3. Empirical Evaluation
@@ -93,7 +98,21 @@ Under 8-worker concurrent socket stress (200 queries, 25% oversized `TXT` payloa
 
 Across worker concurrency scaling sweeps ($w \in \{1, 4, 8, 16\}$, 160 queries, 25% `TC=1`, `full_cookie_shield` + `HMAC-SHA256`), aggregate throughput increased from `244.4 qps` ($w=1$, `P50=3.74` ms) to `435.8 qps` ($w=8$, `P50=16.22` ms) and `416.3 qps` ($w=16$, `P50=32.70` ms) on `127.0.0.1`, and from `259.5 qps` ($w=1$, `P50=3.70` ms) to `418.9 qps` ($w=4$, `P50=8.26` ms) and `403.1 qps` ($w=8$, `P50=17.74` ms) on `AF_UNIX`, with **0** poisonings and **100.0%** availability at every concurrency tier.
 
+### 3.5 Adaptive Anti-Race Escalation, Key Rotation & Amplification Rate Guard
+Across a 140-query three-phase Kaminsky workload (`40` clean $\rightarrow$ `60` attack at `64` spoofs/query with exact-tuple oracle and `0x20` downgrade probes $\rightarrow$ `40` cooldown), both `adaptive_strict_0x20_udp` and `adaptive_tcp_escalate` transitioned cleanly from `NORMAL` to `ELEVATED` at burst threshold `32` (`esc/deesc = 1/1`), enforced `12` strict `0x20` blocks (UDP) or upgraded `68` active-attack queries to TCP, sustained **0/140 (0.0%)** poisoning and **100.0%** availability (`20.50--20.54` $\mu$s mean validation), and self-healed back to `NORMAL` after `10` clean responses. Across a 10-epoch dual-secret key rotation sweep (`508` total queries, including evicted `E-2` probes), both `SipHash-2-4` (`94.37` $\mu$s mean / `115.25` $\mu$s P99 full server turnaround) and `HMAC-SHA256` (`66.82` $\mu$s / `75.69` $\mu$s) resolved **508/508 (100.0%)** queries with **9/9** zero-downtime `E-1` grace hits, **8/8** evicted `E-2` `BADCOOKIE` recoveries, **10/10** forged rejections, and **10/10** expired cookie rejections.
+
+| Transport | Defense Mode | Flood In / Out (B) | Amp. Factor | `SLIP_TC` / `DROP` | Legit Avail. | Mean Guard ($\mu$s) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `in_process` | `unprotected_open` | 21,680 / 361,360 | **16.67x** | 0 / 0 | 100.0% (40/40) | -- |
+| `in_process` | `cookie_only` | 21,680 / 86,800 | **4.00x** | 0 / 0 | 100.0% (40/40) | -- |
+| `in_process` | `cookie_plus_rrl` | 21,680 / 5,590 | **0.26x** | 100 / 295 | **100.0%** (40/40) | 14.20 |
+| `loopback_udp_tcp` | `unprotected_open` | 21,680 / 361,360 | **16.67x** | 0 / 0 | 100.0% (40/40) | -- |
+| `loopback_udp_tcp` | `cookie_only` | 21,680 / 86,800 | **4.00x** | 0 / 0 | 100.0% (40/40) | -- |
+| `loopback_udp_tcp` | `cookie_plus_rrl` | 21,680 / 8,485 | **0.39x** | 98 / 290 | **100.0%** (40/40) | 57.86 |
+
+Under a 400-query spoofed `TXT` reflection flood (`20%` replayed harvested Server Cookies, `80%` unauthenticated probes) interleaved with `40` legitimate cookie-authenticated `TXT` queries, `unprotected_open` amplified inbound traffic by **16.67x** (`21,680 B` $\rightarrow$ `361,360 B`). Enforcing RFC 7873 cookies alone (`cookie_only`) reduced amplification to **4.00x** (`86,800 B`), yet left the 20% harvested-cookie subset unthrottled. Pairing cookies with `DnsAmplificationRateGuard` (`cookie_plus_rrl`) suppressed outbound flood volume by **98.45%** (`in_process`, **0.26x**) and **97.65%** (`127.0.0.1` `loopback_udp_tcp`, **0.39x**) while preserving **40/40 (100.0%)** legitimate client availability even when attacker and client shared the `127.0.0.1` `/24` prefix.
+
 ---
 
 ## 4. Conclusion
-Combining RFC 5452 `(TXID, port)` entropy, `0x20` bit-5 case randomization, RFC 2181 bailiwick sanitization, and RFC 7873 cryptographic DNS Cookies closes both blind Kaminsky race collisions (0.5% to 0.0%) and exact `(TXID, port)` oracle leaks (100.0% to 0.0%) at sub-20 $\mu$s validation cost.
+Combining RFC 5452 `(TXID, port)` entropy, `0x20` bit-5 case randomization, RFC 2181 bailiwick sanitization, RFC 7873 DNS Cookies with dual-secret epoch rotation, adaptive `NORMAL <-> ELEVATED` race escalation, and separated-bucket reflection RRL closes blind Kaminsky collisions (0.5% to 0.0%), exact-tuple oracle leaks (100.0% to 0.0%), and spoofed `TXT` reflection amplification (16.67x down to 0.26x--0.39x) at sub-21 $\mu$s validation cost.

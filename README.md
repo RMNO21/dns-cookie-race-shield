@@ -2,7 +2,7 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](https://www.python.org/)
-[![Tests: 13 Passing](https://img.shields.io/badge/Tests-13_Passing-success.svg)](tests/)
+[![Tests: 19 Passing](https://img.shields.io/badge/Tests-19_Passing-success.svg)](tests/)
 
 **DNS-Cookie-Race-Shield** implements and benchmarks an adversarial Red/Blue DNS protocol defense against Kaminsky-style fast-race cache poisoning, `(TXID, source-port)` tuple leaks, and out-of-bailiwick glue injection over isolated `127.0.0.1` loopback UDP sockets.
 
@@ -17,11 +17,12 @@ flowchart LR
 
 - **Red Engine (`src/dns_cookie_race_shield/red_engine/`)**:
   - `KaminskyRaceSpoofer`: Generates randomized-subdomain cache-miss probes, forged `NS` delegations, out-of-bailiwick glue `A` payloads, `(TXID, port)` bursts, exact-tuple oracle-leak attacks, and forged EDNS(0) DNS Cookie packets.
-  - `DnsRaceEvaluator`, `IsolatedLoopbackDnsHarness`, `ForwarderStripEvaluator` & `MultiResolverStressHarness`: Benchmarks multi-trial Kaminsky sweeps, `0x20`-stripping middlebox downgrade trade-offs, and concurrent multi-worker races across `127.0.0.1` UDP/TCP and `AF_UNIX` `SOCK_DGRAM`/`SOCK_STREAM` sockets with forged `TC=1` injection without touching host interfaces or `/etc/resolv.conf`.
+  - `DnsRaceEvaluator`, `IsolatedLoopbackDnsHarness`, `ForwarderStripEvaluator`, `MultiResolverStressHarness`, `AdaptiveRaceAndRotationEvaluator` & `AmplificationReflectionEvaluator`: Benchmarks multi-trial Kaminsky sweeps, `0x20`-stripping middlebox downgrade trade-offs, concurrent multi-worker races across `127.0.0.1` UDP/TCP and `AF_UNIX` `SOCK_DGRAM`/`SOCK_STREAM` sockets with forged `TC=1` injection, adaptive anti-race escalation, 10-epoch key rotations, and spoofed-IP TXT amplification floods without touching host interfaces or `/etc/resolv.conf`.
 - **Blue Engine (`src/dns_cookie_race_shield/blue_engine/`)**:
   - `DnsWireCodec` & `siphash24`: Zero-dependency RFC 1035 wire parser/serializer with cycle-guarded pointer decompression, exact-case label compression, multi-chunk `TXT` RDATA, RFC 7766 `!H` TCP stream framing, RFC 6891 `OPT` (`BADCOOKIE = 23`), RFC 7873 Option Code `10`, and verified `SipHash-2-4`.
   - `Dns0x20Encoder` & `BailiwickFilter`: `draft-vixie-dnsext-dns0x20` bit-5 randomization/verification and RFC 2181/5452 bailiwick sanitization.
-  - `DnsCookieEngine`, `AuthoritativeCookieServer` & `ShieldedRecursiveResolver`: RFC 7873 Client/Server Cookie generation and constant-time validation (`siphash24` 16 B and OpenSSL `hmac_sha256` 24 B) with dual-secret rotation grace, `BADCOOKIE` (`RCODE 23`) challenge recovery, cookie-guarded `0x20` fallback, and authenticated `TC=1` TCP truncation fallback.
+  - `DnsCookieEngine`, `AuthoritativeCookieServer` & `ShieldedRecursiveResolver`: RFC 7873 Client/Server Cookie generation and constant-time validation (`siphash24` 16 B and OpenSSL `hmac_sha256` 24 B) with dual-secret epoch rotation grace, `BADCOOKIE` (`RCODE 23`) challenge recovery, cookie-guarded `0x20` fallback, authenticated `TC=1` TCP truncation fallback, and adaptive `NORMAL <-> ELEVATED` race escalation with self-healing cooldown.
+  - `DnsAmplificationRateGuard`: RFC 7873 Section 5.4 reflection guard with isolated authenticated/unauthenticated prefix token buckets, identical-tuple `(prefix, qname, qtype)` RRL throttling, and probabilistic `TC=1` slip / silent drop enforcement.
   - `AuthoritativeDualStackDaemon` & `CaseStrippingForwarderDaemon`: Non-blocking `selectors.DefaultSelector` UDP/TCP and `AF_UNIX` daemons guarded by `assert_isolated_endpoint`.
 
 ## Stage 1 Empirical Results (Linux 7.0.0-44-generic / OpenSSL C)
@@ -47,11 +48,26 @@ flowchart LR
 - **8-Worker Concurrent Socket Stress (200 queries, 25% `TC=1` oversized `TXT`, 16 spoofs/query w/ forged `TC=1`)**: Behind `strip_lowercase`, `entropy_plus_0x20` (`strict`) dropped to **0.0%** availability, whereas `full_cookie_shield` (`cookie_guarded`) achieved **0/200 (0.0%)** poisoning, **100.0%** availability, **56/56** `TC=1` TCP recoveries, and **2,400** forged `TC=1` packets blocked pre-TCP across both `127.0.0.1` UDP/TCP (`175.9 qps` `siphash24`, `168.5 qps` `hmac_sha256`) and `AF_UNIX` (`191.8 qps` `siphash24`, `166.4 qps` `hmac_sha256`).
 - **Concurrency Scaling (`w=1..16`, `160` queries, `full_cookie_shield` + `hmac_sha256`)**: Throughput scaled from `244.4 qps` (`w=1`) to `435.8 qps` (`w=8`) on `127.0.0.1` UDP/TCP and from `259.5 qps` (`w=1`) to `418.9 qps` (`w=4`) / `403.1 qps` (`w=8`) on `AF_UNIX`, sustaining **0** poisonings and **100.0%** availability across all worker counts.
 
+## Stage 3 Empirical Results (Adaptive Escalation, Key Rotation & Amplification Guard)
+
+- **Adaptive Anti-Race Escalation & Self-Healing (`40 clean -> 60 attack x 64 spoofs -> 40 cooldown`)**: `adaptive_strict_0x20_udp` and `adaptive_tcp_escalate` both triggered escalation at the burst threshold (`32`), enforced strict `0x20` (`12` blocks in UDP mode) or escalated `68` active-attack queries to TCP, sustained **0/140 (0.0%)** poisoning and **100.0%** availability (`20.50-20.54 us` mean validation), and self-healed back to `normal` after `10` consecutive clean responses.
+- **RFC 7873 Dual-Secret Key Rotation Sweep (`10 epochs x 50 queries + evicted E-2 checks`, `508` total queries)**: Both `siphash24` (`94.37 us` mean / `115.25 us` P99 full server turnaround) and `hmac_sha256` (`66.82 us` / `75.69 us`) resolved **508/508 (100.0%)** queries with **9/9** zero-downtime `E-1` grace hits, **8/8** evicted `E-2` `BADCOOKIE` recoveries, **10/10** forged rejections, and **10/10** expired rejections.
+
+| Transport | Defense Mode | Flood In / Out (B) | Amp. Factor | `SLIP_TC` / `DROP` | Legit Avail. | Mean Guard Eval |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `in_process` | `unprotected_open` | 21,680 / 361,360 | **16.67x** | 0 / 0 | 100.0% (40/40) | -- |
+| `in_process` | `cookie_only` | 21,680 / 86,800 | **4.00x** | 0 / 0 | 100.0% (40/40) | -- |
+| `in_process` | `cookie_plus_rrl` | 21,680 / 5,590 | **0.26x** | 100 / 295 | **100.0%** (40/40) | 14.20 us |
+| `loopback_udp_tcp` | `unprotected_open` | 21,680 / 361,360 | **16.67x** | 0 / 0 | 100.0% (40/40) | -- |
+| `loopback_udp_tcp` | `cookie_only` | 21,680 / 86,800 | **4.00x** | 0 / 0 | 100.0% (40/40) | -- |
+| `loopback_udp_tcp` | `cookie_plus_rrl` | 21,680 / 8,485 | **0.39x** | 98 / 290 | **100.0%** (40/40) | 57.86 us |
+
 ## Quick Start
 ```bash
 pytest -v
 PYTHONPATH=src python3 benchmarks/benchmark_stage1_dns.py
 PYTHONPATH=src python3 benchmarks/benchmark_stage2_multi_resolver.py
+PYTHONPATH=src python3 benchmarks/benchmark_stage3_adaptive_guard.py
 ```
 
 ## Documentation
