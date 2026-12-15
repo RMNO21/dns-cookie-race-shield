@@ -45,6 +45,17 @@ class DefenseProfile(str, Enum):
     FULL_COOKIE_SHIELD = "full_cookie_shield"
 
 
+class EscalationState(str, Enum):
+    NORMAL = "normal"
+    ELEVATED = "elevated"
+
+
+class RateLimitAction(str, Enum):
+    ALLOW = "allow"
+    SLIP_TC = "slip_tc"
+    DROP = "drop"
+
+
 class RejectionReason(str, Enum):
     ACCEPTED = "accepted"
     MALFORMED_WIRE = "malformed_wire"
@@ -166,6 +177,11 @@ class ResolverTelemetry:
     ox20_downgrade_blocked: int = 0
     cache_poison_hits: int = 0
     race_alerts_triggered: int = 0
+    race_escalations: int = 0
+    race_deescalations: int = 0
+    tcp_escalated_queries: int = 0
+    strict_0x20_enforced: int = 0
+    quarantined_ports_rotated: int = 0
     rejected_by_reason: Dict[str, int] = field(default_factory=dict)
 
     def record_rejection(self, reason: RejectionReason) -> None:
@@ -241,3 +257,67 @@ class MultiResolverStressReport:
     p95_rtt_us: float
     p99_rtt_us: float
     rejected_breakdown: Dict[str, int]
+
+
+@dataclass(frozen=True)
+class RateGuardDecision:
+    action: RateLimitAction
+    prefix_key: str
+    authenticated: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class AdaptiveEscalationReport:
+    profile: str
+    escalate_to_tcp: bool
+    phase_a_clean_queries: int
+    phase_b_attack_queries: int
+    phase_c_cooldown_queries: int
+    spoofs_per_attack_query: int
+    poisoned_trials: int
+    poison_rate_pct: float
+    legitimate_resolved: int
+    availability_pct: float
+    escalations_triggered: int
+    deescalations_completed: int
+    tcp_escalated_queries: int
+    strict_0x20_blocks: int
+    quarantined_ports_rotated: int
+    mean_validation_us: float
+    p99_validation_us: float
+    final_zone_state: str
+
+
+@dataclass(frozen=True)
+class KeyRotationSweepReport:
+    cookie_algorithm: str
+    epochs_rotated: int
+    queries_per_epoch: int
+    total_queries: int
+    grace_window_hits: int
+    evicted_epoch_recoveries: int
+    forged_cookie_rejections: int
+    expired_cookie_rejections: int
+    legitimate_resolved: int
+    availability_pct: float
+    poisoned_trials: int
+    mean_verify_us: float
+    p99_verify_us: float
+
+
+@dataclass(frozen=True)
+class AmplificationGuardReport:
+    defense_mode: str
+    transport: str
+    flood_queries: int
+    legit_queries: int
+    flood_bytes_in: int
+    flood_bytes_out: int
+    amplification_factor: float
+    badcookie_challenges: int
+    rrl_slips_tc: int
+    rrl_drops: int
+    legit_resolved: int
+    legit_availability_pct: float
+    mean_guard_eval_us: float

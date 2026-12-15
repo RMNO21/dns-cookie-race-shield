@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.hmac import HMAC
 
 from dns_cookie_race_shield.blue_engine.dns_codec import DnsWireCodec, siphash24
+from dns_cookie_race_shield.blue_engine.rate_guard import DnsAmplificationRateGuard
 from dns_cookie_race_shield.models import (
     DNS_COOKIE_CLIENT_LEN,
     CacheEntry,
@@ -30,7 +31,9 @@ from dns_cookie_race_shield.models import (
     DnsRecordType,
     DnsResourceRecord,
     EdnsCookieOption,
+    EscalationState,
     PendingQueryState,
+    RateLimitAction,
     RejectionReason,
     ResolverTelemetry,
     ValidationDecision,
@@ -99,11 +102,22 @@ class DnsCookieEngine:
         self._client_secret = client_secret or os.urandom(16)
         self._server_secret = server_secret or os.urandom(32 if algorithm == "hmac_sha256" else 16)
         self._prev_server_secret: Optional[bytes] = None
+        self.server_key_epoch: int = 0
+        self.client_key_epoch: int = 0
+        self.current_key_hits: int = 0
+        self.grace_window_hits: int = 0
 
-    def rotate_server_secret(self, new_secret: Optional[bytes] = None) -> None:
+    def rotate_server_secret(self, new_secret: Optional[bytes] = None) -> int:
         self._prev_server_secret = self._server_secret
         key_len = 32 if self.algorithm == "hmac_sha256" else 16
         self._server_secret = new_secret or os.urandom(key_len)
+        self.server_key_epoch += 1
+        return self.server_key_epoch
+
+    def rotate_client_secret(self, new_secret: Optional[bytes] = None) -> int:
+        self._client_secret = new_secret or os.urandom(16)
+        self.client_key_epoch += 1
+        return self.client_key_epoch
 
     def _prf(self, secret: bytes, data: bytes) -> bytes:
         if self.algorithm == "siphash24":
@@ -134,6 +148,44 @@ class DnsCookieEngine:
         digest = self._prf(self._server_secret, client_cookie + meta + self._ip_bytes(client_ip))
         return meta + digest
 
+    def verify_server_cookie_detailed(
+        self,
+        client_cookie: bytes,
+        server_cookie: Optional[bytes],
+        client_ip: str,
+        now_s: Optional[int] = None,
+    ) -> Tuple[bool, RejectionReason, str]:
+        if len(client_cookie) != DNS_COOKIE_CLIENT_LEN or server_cookie is None:
+            return False, RejectionReason.COOKIE_MISSING, "none"
+
+        expected_len = 16 if self.algorithm == "siphash24" else 24
+        if len(server_cookie) != expected_len:
+            return False, RejectionReason.COOKIE_MISMATCH, "none"
+
+        version, _res, ts = _COOKIE_META_STRUCT.unpack_from(server_cookie, 0)
+        if version != 1:
+            return False, RejectionReason.COOKIE_MISMATCH, "none"
+
+        cur_s = int(time.time()) if now_s is None else int(now_s)
+        if abs(cur_s - ts) > self.max_cookie_age_s:
+            return False, RejectionReason.COOKIE_EXPIRED, "none"
+
+        tag = server_cookie[_COOKIE_META_STRUCT.size :]
+        auth_input = client_cookie + server_cookie[: _COOKIE_META_STRUCT.size] + self._ip_bytes(client_ip)
+
+        expected_cur = self._prf(self._server_secret, auth_input)
+        if hmac.compare_digest(tag, expected_cur):
+            self.current_key_hits += 1
+            return True, RejectionReason.ACCEPTED, "current"
+
+        if self._prev_server_secret is not None:
+            expected_prev = self._prf(self._prev_server_secret, auth_input)
+            if hmac.compare_digest(tag, expected_prev):
+                self.grace_window_hits += 1
+                return True, RejectionReason.ACCEPTED, "previous"
+
+        return False, RejectionReason.COOKIE_MISMATCH, "none"
+
     def verify_server_cookie(
         self,
         client_cookie: bytes,
@@ -141,34 +193,10 @@ class DnsCookieEngine:
         client_ip: str,
         now_s: Optional[int] = None,
     ) -> Tuple[bool, RejectionReason]:
-        if len(client_cookie) != DNS_COOKIE_CLIENT_LEN or server_cookie is None:
-            return False, RejectionReason.COOKIE_MISSING
-
-        expected_len = 16 if self.algorithm == "siphash24" else 24
-        if len(server_cookie) != expected_len:
-            return False, RejectionReason.COOKIE_MISMATCH
-
-        version, _res, ts = _COOKIE_META_STRUCT.unpack_from(server_cookie, 0)
-        if version != 1:
-            return False, RejectionReason.COOKIE_MISMATCH
-
-        cur_s = int(time.time()) if now_s is None else int(now_s)
-        if abs(cur_s - ts) > self.max_cookie_age_s:
-            return False, RejectionReason.COOKIE_EXPIRED
-
-        tag = server_cookie[_COOKIE_META_STRUCT.size :]
-        auth_input = client_cookie + server_cookie[: _COOKIE_META_STRUCT.size] + self._ip_bytes(client_ip)
-
-        expected_cur = self._prf(self._server_secret, auth_input)
-        if hmac.compare_digest(tag, expected_cur):
-            return True, RejectionReason.ACCEPTED
-
-        if self._prev_server_secret is not None:
-            expected_prev = self._prf(self._prev_server_secret, auth_input)
-            if hmac.compare_digest(tag, expected_prev):
-                return True, RejectionReason.ACCEPTED
-
-        return False, RejectionReason.COOKIE_MISMATCH
+        valid, reason, _epoch_kind = self.verify_server_cookie_detailed(
+            client_cookie, server_cookie, client_ip=client_ip, now_s=now_s
+        )
+        return valid, reason
 
 
 class AuthoritativeCookieServer:
@@ -187,6 +215,7 @@ class AuthoritativeCookieServer:
         cookie_engine: Optional[DnsCookieEngine] = None,
         require_server_cookie: bool = True,
         max_udp_payload: int = 1232,
+        rate_guard: Optional[DnsAmplificationRateGuard] = None,
     ) -> None:
         self.zone_apex = BailiwickFilter.canonicalize(zone_apex)
         self.server_ip = server_ip
@@ -196,12 +225,16 @@ class AuthoritativeCookieServer:
         self.cookie_engine = cookie_engine or DnsCookieEngine()
         self.require_server_cookie = require_server_cookie
         self.max_udp_payload = max_udp_payload
+        self.rate_guard = rate_guard
         self.records: Dict[Tuple[str, int], str] = {}
         self.multi_records: Dict[Tuple[str, int], List[str]] = {}
         self.badcookie_issued = 0
         self.truncated_responses = 0
         self.responses_served = 0
         self.tcp_responses_served = 0
+        self.server_cookie_grace_refreshes = 0
+        self.rrl_slips_sent = 0
+        self.rrl_drops = 0
         self._lock = threading.RLock()
 
     def set_record(self, qname: str, rtype: int, value: str) -> None:
@@ -218,6 +251,7 @@ class AuthoritativeCookieServer:
         client_ip: str = "127.0.0.1",
         now_s: Optional[int] = None,
         transport: str = "udp",
+        monotonic_s: Optional[float] = None,
     ) -> bytes:
         msg = DnsWireCodec.decode(query_wire)
         if msg.is_response or not msg.questions:
@@ -234,12 +268,47 @@ class AuthoritativeCookieServer:
                 break
         effective_udp_limit = min(client_opt_udp_size, self.max_udp_payload)
 
+        valid_sc = False
+        epoch_kind = "none"
+        if cookie is not None:
+            valid_sc, _reason, epoch_kind = self.cookie_engine.verify_server_cookie_detailed(
+                cookie.client_cookie, cookie.server_cookie, client_ip=client_ip, now_s=now_s
+            )
+
+        if self.rate_guard is not None:
+            guard_dec = self.rate_guard.evaluate(
+                client_ip=client_ip,
+                canonical_qname=canon,
+                qtype=q.qtype,
+                query_len=len(query_wire),
+                authenticated=valid_sc,
+                transport=transport,
+                now_s=monotonic_s,
+            )
+            if guard_dec.action == RateLimitAction.DROP:
+                with self._lock:
+                    self.rrl_drops += 1
+                return b""
+            if guard_dec.action == RateLimitAction.SLIP_TC:
+                slip_resp = DnsMessage(
+                    txid=msg.txid,
+                    is_response=True,
+                    aa=True,
+                    tc=True,
+                    rd=msg.rd,
+                    ra=False,
+                    rcode=DnsRcode.NOERROR,
+                    questions=[q],
+                )
+                slip_wire = DnsWireCodec.encode(slip_resp)
+                self.rate_guard.record_response_bytes(len(slip_wire))
+                with self._lock:
+                    self.rrl_slips_sent += 1
+                return slip_wire
+
         additionals: List[DnsResourceRecord] = []
         opt_rr: Optional[DnsResourceRecord] = None
         if cookie is not None:
-            valid_sc, _reason = self.cookie_engine.verify_server_cookie(
-                cookie.client_cookie, cookie.server_cookie, client_ip=client_ip, now_s=now_s
-            )
             fresh_sc = self.cookie_engine.generate_server_cookie(
                 cookie.client_cookie, client_ip=client_ip, timestamp_s=now_s
             )
@@ -258,9 +327,32 @@ class AuthoritativeCookieServer:
                     questions=[q],
                     additionals=[DnsWireCodec.build_opt_rr(cookie=opt_cookie, ext_rcode=DnsRcode.BADCOOKIE >> 4)],
                 )
-                return DnsWireCodec.encode(resp)
+                bc_wire = DnsWireCodec.encode(resp)
+                if self.rate_guard is not None:
+                    self.rate_guard.record_response_bytes(len(bc_wire))
+                return bc_wire
+            if valid_sc and epoch_kind == "previous":
+                with self._lock:
+                    self.server_cookie_grace_refreshes += 1
             opt_rr = DnsWireCodec.build_opt_rr(cookie=opt_cookie, udp_payload_size=self.max_udp_payload)
             additionals.append(opt_rr)
+        elif transport == "udp" and self.require_server_cookie:
+            with self._lock:
+                self.truncated_responses += 1
+            trunc_resp = DnsMessage(
+                txid=msg.txid,
+                is_response=True,
+                aa=True,
+                tc=True,
+                rd=msg.rd,
+                ra=False,
+                rcode=DnsRcode.NOERROR,
+                questions=[q],
+            )
+            trunc_wire = DnsWireCodec.encode(trunc_resp)
+            if self.rate_guard is not None:
+                self.rate_guard.record_response_bytes(len(trunc_wire))
+            return trunc_wire
 
         with self._lock:
             multi_vals = self.multi_records.get((canon, q.qtype))
@@ -325,8 +417,13 @@ class AuthoritativeCookieServer:
                 questions=[q],
                 additionals=[opt_rr] if opt_rr is not None else [],
             )
-            return DnsWireCodec.encode(trunc_resp)
+            trunc_wire = DnsWireCodec.encode(trunc_resp)
+            if self.rate_guard is not None:
+                self.rate_guard.record_response_bytes(len(trunc_wire))
+            return trunc_wire
 
+        if self.rate_guard is not None:
+            self.rate_guard.record_response_bytes(len(wire))
         with self._lock:
             self.responses_served += 1
             if transport == "tcp":
@@ -352,6 +449,10 @@ class ShieldedRecursiveResolver:
         burst_quarantine_threshold: int = 128,
         allow_0x20_fallback_mode: str = "cookie_guarded",
         udp_payload_size: int = 1232,
+        adaptive_escalation: bool = False,
+        escalate_to_tcp_on_race: bool = True,
+        strict_0x20_during_race: bool = True,
+        cooldown_clean_responses: int = 10,
     ) -> None:
         if allow_0x20_fallback_mode not in ("strict", "naive_downgrade", "cookie_guarded"):
             raise ValueError(f"Unsupported 0x20 fallback mode: {allow_0x20_fallback_mode}")
@@ -362,6 +463,10 @@ class ShieldedRecursiveResolver:
         self.burst_quarantine_threshold = burst_quarantine_threshold
         self.allow_0x20_fallback_mode = allow_0x20_fallback_mode
         self.udp_payload_size = udp_payload_size
+        self.adaptive_escalation = adaptive_escalation
+        self.escalate_to_tcp_on_race = escalate_to_tcp_on_race
+        self.strict_0x20_during_race = strict_0x20_during_race
+        self.cooldown_clean_responses = cooldown_clean_responses
 
         self._rng = secrets.SystemRandom()
         self._baseline_seq_txid = 1000
@@ -371,6 +476,9 @@ class ShieldedRecursiveResolver:
         self.telemetry = ResolverTelemetry()
         self.mismatch_bursts: Dict[str, int] = {}
         self.under_race_attack_zones: set[str] = set()
+        self.zone_escalation_state: Dict[str, EscalationState] = {}
+        self.zone_clean_streak: Dict[str, int] = {}
+        self.probed_ports: set[int] = set()
 
     def build_outbound_query(
         self,
@@ -387,6 +495,15 @@ class ShieldedRecursiveResolver:
         supports_0x20 = self.profile in (DefenseProfile.ENTROPY_PLUS_0X20, DefenseProfile.FULL_COOKIE_SHIELD)
         ox20_active = supports_0x20 if use_0x20 is None else (use_0x20 and supports_0x20)
 
+        peer_tag = f"{server_ip}:{server_port}"
+        is_elevated = (
+            self.adaptive_escalation
+            and self.zone_escalation_state.get(peer_tag) == EscalationState.ELEVATED
+        )
+        effective_via_tcp = via_tcp or (is_elevated and self.escalate_to_tcp_on_race)
+        if effective_via_tcp and not via_tcp:
+            self.telemetry.tcp_escalated_queries += 1
+
         if self.profile == DefenseProfile.BASELINE_STATIC:
             self._baseline_seq_txid = (self._baseline_seq_txid + 1) & 0xFFFF
             txid = self._baseline_seq_txid
@@ -395,6 +512,13 @@ class ShieldedRecursiveResolver:
         else:
             txid = secrets.randbits(16)
             src_port = self._rng.randint(1024, 65535)
+            if self.adaptive_escalation and src_port in self.probed_ports:
+                for _ in range(8):
+                    candidate_port = self._rng.randint(1024, 65535)
+                    if candidate_port not in self.probed_ports:
+                        src_port = candidate_port
+                        self.telemetry.quarantined_ports_rotated += 1
+                        break
             sent_qname = Dns0x20Encoder.randomize_case(canonical, self._rng) if ox20_active else canonical
 
         additionals: List[DnsResourceRecord] = []
@@ -434,7 +558,7 @@ class ShieldedRecursiveResolver:
             client_cookie=client_cookie,
             created_ns=time.perf_counter_ns(),
             ox20_enabled=ox20_active,
-            via_tcp=via_tcp,
+            via_tcp=effective_via_tcp,
         )
         self.pending[(txid, src_port, canonical, qtype)] = state
         self.telemetry.queries_sent += 1
@@ -452,6 +576,7 @@ class ShieldedRecursiveResolver:
         zone_or_peer: str,
         start_ns: int,
         was_truncated: bool = False,
+        probed_port: Optional[int] = None,
     ) -> ValidationDecision:
         self.telemetry.record_rejection(reason)
         if was_truncated and reason != RejectionReason.TCP_TRUNCATION_FALLBACK:
@@ -463,13 +588,25 @@ class ShieldedRecursiveResolver:
             RejectionReason.COOKIE_MISMATCH,
             RejectionReason.COOKIE_MISSING,
         ):
+            if self.adaptive_escalation and probed_port is not None and reason in (
+                RejectionReason.TXID_MISMATCH,
+                RejectionReason.PORT_MISMATCH,
+            ):
+                if len(self.probed_ports) >= 4096:
+                    self.probed_ports.clear()
+                self.probed_ports.add(probed_port)
             self.mismatch_bursts[zone_or_peer] = self.mismatch_bursts.get(zone_or_peer, 0) + 1
+            if self.adaptive_escalation:
+                self.zone_clean_streak[zone_or_peer] = 0
             if (
                 self.mismatch_bursts[zone_or_peer] >= self.burst_quarantine_threshold
                 and zone_or_peer not in self.under_race_attack_zones
             ):
                 self.under_race_attack_zones.add(zone_or_peer)
                 self.telemetry.race_alerts_triggered += 1
+                if self.adaptive_escalation and self.zone_escalation_state.get(zone_or_peer) != EscalationState.ELEVATED:
+                    self.zone_escalation_state[zone_or_peer] = EscalationState.ELEVATED
+                    self.telemetry.race_escalations += 1
         elapsed_us = (time.perf_counter_ns() - start_ns) / 1000.0
         return ValidationDecision(accepted=False, reason=reason, latency_us=elapsed_us)
 
@@ -525,10 +662,14 @@ class ShieldedRecursiveResolver:
             if state is None:
                 same_port = any(k[1] == dest_port and k[2] == canon for k in self.pending)
                 if same_port:
-                    return self._reject(RejectionReason.TXID_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc)
+                    return self._reject(
+                        RejectionReason.TXID_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc, probed_port=dest_port
+                    )
                 same_txid = any(k[0] == msg.txid and k[2] == canon for k in self.pending)
                 if same_txid:
-                    return self._reject(RejectionReason.PORT_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc)
+                    return self._reject(
+                        RejectionReason.PORT_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc, probed_port=dest_port
+                    )
                 return self._reject(RejectionReason.TUPLE_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc)
 
         if src_ip != state.server_ip or src_port != state.server_port:
@@ -560,6 +701,16 @@ class ShieldedRecursiveResolver:
             if not hmac.compare_digest(resp_cookie.client_cookie, state.client_cookie):
                 self.telemetry.ox20_downgrade_blocked += 1
                 return self._reject(RejectionReason.COOKIE_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc)
+            if (
+                self.adaptive_escalation
+                and self.strict_0x20_during_race
+                and self.zone_escalation_state.get(peer_tag) == EscalationState.ELEVATED
+                and transport != "tcp"
+                and resp_cookie.server_cookie is None
+            ):
+                self.telemetry.strict_0x20_enforced += 1
+                self.telemetry.ox20_downgrade_blocked += 1
+                return self._reject(RejectionReason.CASE_0X20_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc)
             if resp_cookie.server_cookie is not None:
                 learned_sc = resp_cookie.server_cookie
                 self.server_cookie_cache[state.server_ip] = learned_sc
@@ -641,6 +792,17 @@ class ShieldedRecursiveResolver:
             self.telemetry.tcp_recoveries += 1
         if not state.ox20_enabled and self.profile in (DefenseProfile.ENTROPY_PLUS_0X20, DefenseProfile.FULL_COOKIE_SHIELD):
             self.telemetry.ox20_downgrade_recoveries += 1
+
+        if self.adaptive_escalation and not is_poisoned_injection:
+            if self.zone_escalation_state.get(peer_tag) == EscalationState.ELEVATED:
+                streak = self.zone_clean_streak.get(peer_tag, 0) + 1
+                self.zone_clean_streak[peer_tag] = streak
+                if streak >= self.cooldown_clean_responses:
+                    self.zone_escalation_state[peer_tag] = EscalationState.NORMAL
+                    self.under_race_attack_zones.discard(peer_tag)
+                    self.mismatch_bursts[peer_tag] = 0
+                    self.zone_clean_streak[peer_tag] = 0
+                    self.telemetry.race_deescalations += 1
 
         elapsed_us = (time.perf_counter_ns() - start_ns) / 1000.0
         return ValidationDecision(

@@ -6,6 +6,7 @@ from dns_cookie_race_shield.blue_engine.dns_shield import (
     DnsCookieEngine,
     ShieldedRecursiveResolver,
 )
+from dns_cookie_race_shield.blue_engine.rate_guard import DnsAmplificationRateGuard
 from dns_cookie_race_shield.blue_engine.transport_daemon import (
     AuthoritativeDualStackDaemon,
     CaseStrippingForwarderDaemon,
@@ -18,6 +19,7 @@ __all__ = [
     "BailiwickFilter",
     "CaseStrippingForwarderDaemon",
     "Dns0x20Encoder",
+    "DnsAmplificationRateGuard",
     "DnsCookieEngine",
     "DnsWireCodec",
     "ShieldedRecursiveResolver",

@@ -149,10 +149,11 @@ class AuthoritativeDualStackDaemon:
                 time.sleep(self.response_delay_s)
             client_ip = peer[0] if isinstance(peer, tuple) else "127.0.0.1"
             reply = self.server.handle_query_wire(data, client_ip=client_ip, transport="udp")
-            try:
-                self._dgram_sock.sendto(reply, peer)
-            except OSError:
-                pass
+            if reply:
+                try:
+                    self._dgram_sock.sendto(reply, peer)
+                except OSError:
+                    pass
 
     def _handle_stream_accept(self) -> None:
         assert self._stream_listen_sock is not None
