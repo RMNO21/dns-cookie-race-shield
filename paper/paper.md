@@ -28,7 +28,7 @@ We model an off-path adversary $\mathcal{A}$ capable of:
 `DnsWireCodec` implements zero-dependency serialization and parsing for the 12-byte DNS header (`!HHHHHH`), `A`/`AAAA`/`NS`/`CNAME`/`TXT` resource records, and RFC 6891 `OPT` (`TYPE=41`) pseudo-records carrying 12-bit extended RCODEs (`BADCOOKIE = 23` via upper 8 bits of `OPT.TTL`). Label decompression tracks visited pointer offsets to reject cyclic compression loops (`ValueError`) before parsing RDATA. Outbound label compression keys suffixes by exact ASCII case so `0x20` bit patterns in `QNAME`s are never normalized to lowercase by pointer reuse.
 
 ### 2.2 Ordered Pre-Cache Defense Pipeline
-`ShieldedRecursiveResolver` evaluates incoming responses through five ordered gates prior to touching the LRU cache:
+`ShieldedRecursiveResolver` evaluates incoming responses through six ordered gates prior to touching the LRU cache:
 1. **Wire & Flag Validation**: Rejects malformed frames (`MALFORMED_WIRE`) and inbound non-response packets (`NOT_RESPONSE`).
 2. **RFC 5452 Tuple Binding**: Matches `(txid, dest_port, canonical_qname, qtype, server_ip, server_port)` against `PendingQueryState` (`TXID_MISMATCH`, `PORT_MISMATCH`, `TUPLE_MISMATCH`).
 3. **`draft-vixie-dnsext-dns0x20` Mixed-Case Verification**: Randomizes bit-5 casing across all ASCII letters in outbound queries (`Dns0x20Encoder`), adding $b_{0\text{x}20}$ bits of per-query entropy and dropping canonicalized spoofs (`CASE_0X20_MISMATCH`).
