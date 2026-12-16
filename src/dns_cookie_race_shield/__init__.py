@@ -4,6 +4,9 @@ Entropy Exhaustion & RFC 7873/5452 Cryptographic Cookie Defense.
 """
 
 from dns_cookie_race_shield.models import (
+    AdaptiveEscalationReport,
+    AmplificationGuardReport,
+    BirthdayCollisionPoint,
     CacheEntry,
     DefenseProfile,
     DnsClass,
@@ -14,16 +17,24 @@ from dns_cookie_race_shield.models import (
     DnsResourceRecord,
     EdnsCookieOption,
     ForwarderStripReport,
+    KeyRotationSweepReport,
     MultiResolverStressReport,
     PendingQueryState,
+    QuantileVarianceSummary,
     RaceAttackReport,
     RejectionReason,
     ResolverTelemetry,
+    ResolverThreadContentionPoint,
+    SecurityInvariantResult,
+    SecurityProofAuditReport,
     ValidationDecision,
     WireCodecBenchmarkPoint,
 )
 
 __all__ = [
+    "AdaptiveEscalationReport",
+    "AmplificationGuardReport",
+    "BirthdayCollisionPoint",
     "CacheEntry",
     "DefenseProfile",
     "DnsClass",
@@ -34,11 +45,16 @@ __all__ = [
     "DnsResourceRecord",
     "EdnsCookieOption",
     "ForwarderStripReport",
+    "KeyRotationSweepReport",
     "MultiResolverStressReport",
     "PendingQueryState",
+    "QuantileVarianceSummary",
     "RaceAttackReport",
     "RejectionReason",
     "ResolverTelemetry",
+    "ResolverThreadContentionPoint",
+    "SecurityInvariantResult",
+    "SecurityProofAuditReport",
     "ValidationDecision",
     "WireCodecBenchmarkPoint",
 ]

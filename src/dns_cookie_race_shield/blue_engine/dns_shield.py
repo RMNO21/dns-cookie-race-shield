@@ -106,18 +106,21 @@ class DnsCookieEngine:
         self.client_key_epoch: int = 0
         self.current_key_hits: int = 0
         self.grace_window_hits: int = 0
+        self._lock = threading.RLock()
 
     def rotate_server_secret(self, new_secret: Optional[bytes] = None) -> int:
-        self._prev_server_secret = self._server_secret
-        key_len = 32 if self.algorithm == "hmac_sha256" else 16
-        self._server_secret = new_secret or os.urandom(key_len)
-        self.server_key_epoch += 1
-        return self.server_key_epoch
+        with self._lock:
+            self._prev_server_secret = self._server_secret
+            key_len = 32 if self.algorithm == "hmac_sha256" else 16
+            self._server_secret = new_secret or os.urandom(key_len)
+            self.server_key_epoch += 1
+            return self.server_key_epoch
 
     def rotate_client_secret(self, new_secret: Optional[bytes] = None) -> int:
-        self._client_secret = new_secret or os.urandom(16)
-        self.client_key_epoch += 1
-        return self.client_key_epoch
+        with self._lock:
+            self._client_secret = new_secret or os.urandom(16)
+            self.client_key_epoch += 1
+            return self.client_key_epoch
 
     def _prf(self, secret: bytes, data: bytes) -> bytes:
         if self.algorithm == "siphash24":
@@ -132,7 +135,9 @@ class DnsCookieEngine:
 
     def compute_client_cookie(self, server_ip: str, client_ip: str = "127.0.0.1") -> bytes:
         payload = self._ip_bytes(server_ip) + self._ip_bytes(client_ip)
-        tag = siphash24(self._client_secret[:16], payload)
+        with self._lock:
+            secret = self._client_secret[:16]
+        tag = siphash24(secret, payload)
         return tag[:DNS_COOKIE_CLIENT_LEN]
 
     def generate_server_cookie(
@@ -145,7 +150,9 @@ class DnsCookieEngine:
             raise ValueError("Client cookie must be 8 bytes")
         ts = int(time.time()) if timestamp_s is None else int(timestamp_s)
         meta = _COOKIE_META_STRUCT.pack(1, b"\x00\x00\x00", ts & 0xFFFFFFFF)
-        digest = self._prf(self._server_secret, client_cookie + meta + self._ip_bytes(client_ip))
+        with self._lock:
+            secret = self._server_secret
+        digest = self._prf(secret, client_cookie + meta + self._ip_bytes(client_ip))
         return meta + digest
 
     def verify_server_cookie_detailed(
@@ -173,15 +180,21 @@ class DnsCookieEngine:
         tag = server_cookie[_COOKIE_META_STRUCT.size :]
         auth_input = client_cookie + server_cookie[: _COOKIE_META_STRUCT.size] + self._ip_bytes(client_ip)
 
-        expected_cur = self._prf(self._server_secret, auth_input)
+        with self._lock:
+            cur_secret = self._server_secret
+            prev_secret = self._prev_server_secret
+
+        expected_cur = self._prf(cur_secret, auth_input)
         if hmac.compare_digest(tag, expected_cur):
-            self.current_key_hits += 1
+            with self._lock:
+                self.current_key_hits += 1
             return True, RejectionReason.ACCEPTED, "current"
 
-        if self._prev_server_secret is not None:
-            expected_prev = self._prf(self._prev_server_secret, auth_input)
+        if prev_secret is not None:
+            expected_prev = self._prf(prev_secret, auth_input)
             if hmac.compare_digest(tag, expected_prev):
-                self.grace_window_hits += 1
+                with self._lock:
+                    self.grace_window_hits += 1
                 return True, RejectionReason.ACCEPTED, "previous"
 
         return False, RejectionReason.COOKIE_MISMATCH, "none"
@@ -453,9 +466,12 @@ class ShieldedRecursiveResolver:
         escalate_to_tcp_on_race: bool = True,
         strict_0x20_during_race: bool = True,
         cooldown_clean_responses: int = 10,
+        port_pool_size: Optional[int] = None,
     ) -> None:
         if allow_0x20_fallback_mode not in ("strict", "naive_downgrade", "cookie_guarded"):
             raise ValueError(f"Unsupported 0x20 fallback mode: {allow_0x20_fallback_mode}")
+        if port_pool_size is not None and not (1 <= port_pool_size <= 64512):
+            raise ValueError("port_pool_size must be in [1, 64512]")
         self.profile = profile
         self.client_cookie_engine = client_cookie_engine or DnsCookieEngine()
         self.client_ip = client_ip
@@ -467,7 +483,9 @@ class ShieldedRecursiveResolver:
         self.escalate_to_tcp_on_race = escalate_to_tcp_on_race
         self.strict_0x20_during_race = strict_0x20_during_race
         self.cooldown_clean_responses = cooldown_clean_responses
+        self.port_pool_size = port_pool_size
 
+        self._lock = threading.RLock()
         self._rng = secrets.SystemRandom()
         self._baseline_seq_txid = 1000
         self.pending: Dict[Tuple[int, int, str, int], PendingQueryState] = {}
@@ -480,7 +498,34 @@ class ShieldedRecursiveResolver:
         self.zone_clean_streak: Dict[str, int] = {}
         self.probed_ports: set[int] = set()
 
+    def _pick_ephemeral_port(self) -> int:
+        pool_max = 65535 if self.port_pool_size is None else (1024 + self.port_pool_size - 1)
+        return self._rng.randint(1024, pool_max)
+
     def build_outbound_query(
+        self,
+        qname: str,
+        qtype: int = DnsRecordType.A,
+        server_ip: str = "127.0.0.1",
+        server_port: int = 53,
+        zone_apex: str = "target.example",
+        use_0x20: Optional[bool] = None,
+        via_tcp: bool = False,
+        udp_payload_size: Optional[int] = None,
+    ) -> Tuple[PendingQueryState, bytes]:
+        with self._lock:
+            return self._build_outbound_query_locked(
+                qname=qname,
+                qtype=qtype,
+                server_ip=server_ip,
+                server_port=server_port,
+                zone_apex=zone_apex,
+                use_0x20=use_0x20,
+                via_tcp=via_tcp,
+                udp_payload_size=udp_payload_size,
+            )
+
+    def _build_outbound_query_locked(
         self,
         qname: str,
         qtype: int = DnsRecordType.A,
@@ -511,10 +556,10 @@ class ShieldedRecursiveResolver:
             sent_qname = canonical
         else:
             txid = secrets.randbits(16)
-            src_port = self._rng.randint(1024, 65535)
+            src_port = self._pick_ephemeral_port()
             if self.adaptive_escalation and src_port in self.probed_ports:
                 for _ in range(8):
-                    candidate_port = self._rng.randint(1024, 65535)
+                    candidate_port = self._pick_ephemeral_port()
                     if candidate_port not in self.probed_ports:
                         src_port = candidate_port
                         self.telemetry.quarantined_ports_rotated += 1
@@ -636,6 +681,25 @@ class ShieldedRecursiveResolver:
         is_poisoned_injection: bool = False,
         transport: str = "udp",
     ) -> ValidationDecision:
+        with self._lock:
+            return self._process_inbound_wire_locked(
+                packet=packet,
+                dest_port=dest_port,
+                src_ip=src_ip,
+                src_port=src_port,
+                is_poisoned_injection=is_poisoned_injection,
+                transport=transport,
+            )
+
+    def _process_inbound_wire_locked(
+        self,
+        packet: bytes,
+        dest_port: int,
+        src_ip: str = "127.0.0.1",
+        src_port: int = 53,
+        is_poisoned_injection: bool = False,
+        transport: str = "udp",
+    ) -> ValidationDecision:
         start_ns = time.perf_counter_ns()
         self.telemetry.responses_received += 1
         peer_tag = f"{src_ip}:{src_port}"
@@ -660,12 +724,18 @@ class ShieldedRecursiveResolver:
                 if state is not None and dest_port != state.src_port:
                     return self._reject(RejectionReason.PORT_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc)
             if state is None:
-                same_port = any(k[1] == dest_port and k[2] == canon for k in self.pending)
+                same_port = any(
+                    k[0] != msg.txid and k[1] == dest_port and k[2] == canon and k[3] == q.qtype
+                    for k in self.pending
+                )
                 if same_port:
                     return self._reject(
                         RejectionReason.TXID_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc, probed_port=dest_port
                     )
-                same_txid = any(k[0] == msg.txid and k[2] == canon for k in self.pending)
+                same_txid = any(
+                    k[0] == msg.txid and k[1] != dest_port and k[2] == canon and k[3] == q.qtype
+                    for k in self.pending
+                )
                 if same_txid:
                     return self._reject(
                         RejectionReason.PORT_MISMATCH, peer_tag, start_ns, was_truncated=msg.tc, probed_port=dest_port
@@ -764,23 +834,19 @@ class ShieldedRecursiveResolver:
                 latency_us=elapsed_us,
             )
 
-        # Gate 5: RFC 2181 / 5452 Bailiwick glue filtering
+        # Gate 5: RFC 2181 / 5452 Bailiwick glue filtering (atomic pre-commit verification)
         enforce_bailiwick = self.profile != DefenseProfile.BASELINE_STATIC
-        cached_count = 0
+        records_to_commit: List[DnsResourceRecord] = []
 
-        for rr in msg.answers:
-            if rr.parsed_value is None:
-                continue
-            if enforce_bailiwick and not BailiwickFilter.is_in_bailiwick(rr.name, state.zone_apex):
-                return self._reject(RejectionReason.OUT_OF_BAILIWICK_GLUE, peer_tag, start_ns)
-            self._commit_cache(rr.name, rr.rtype, rr.parsed_value, rr.ttl, peer_tag, is_poisoned_injection)
-            cached_count += 1
-
-        for rr in (*msg.authorities, *msg.additionals):
+        for rr in (*msg.answers, *msg.authorities, *msg.additionals):
             if rr.rtype == DnsRecordType.OPT or rr.parsed_value is None:
                 continue
             if enforce_bailiwick and not BailiwickFilter.is_in_bailiwick(rr.name, state.zone_apex):
                 return self._reject(RejectionReason.OUT_OF_BAILIWICK_GLUE, peer_tag, start_ns)
+            records_to_commit.append(rr)
+
+        cached_count = 0
+        for rr in records_to_commit:
             self._commit_cache(rr.name, rr.rtype, rr.parsed_value, rr.ttl, peer_tag, is_poisoned_injection)
             cached_count += 1
 
@@ -820,22 +886,23 @@ class ShieldedRecursiveResolver:
         via_tcp: bool,
         had_badcookie: Optional[bool] = None,
     ) -> Tuple[PendingQueryState, bytes]:
-        self.pending.pop(
-            (prior_state.txid, prior_state.src_port, prior_state.canonical_qname, prior_state.qtype),
-            None,
-        )
-        new_state, wire = self.build_outbound_query(
-            qname=prior_state.canonical_qname,
-            qtype=prior_state.qtype,
-            server_ip=prior_state.server_ip,
-            server_port=prior_state.server_port,
-            zone_apex=prior_state.zone_apex,
-            use_0x20=use_0x20,
-            via_tcp=via_tcp,
-        )
-        new_state.retries = prior_state.retries + 1
-        new_state.had_badcookie_retry = prior_state.had_badcookie_retry if had_badcookie is None else had_badcookie
-        return new_state, wire
+        with self._lock:
+            self.pending.pop(
+                (prior_state.txid, prior_state.src_port, prior_state.canonical_qname, prior_state.qtype),
+                None,
+            )
+            new_state, wire = self._build_outbound_query_locked(
+                qname=prior_state.canonical_qname,
+                qtype=prior_state.qtype,
+                server_ip=prior_state.server_ip,
+                server_port=prior_state.server_port,
+                zone_apex=prior_state.zone_apex,
+                use_0x20=use_0x20,
+                via_tcp=via_tcp,
+            )
+            new_state.retries = prior_state.retries + 1
+            new_state.had_badcookie_retry = prior_state.had_badcookie_retry if had_badcookie is None else had_badcookie
+            return new_state, wire
 
     def rebuild_badcookie_retry(self, prior_state: PendingQueryState) -> Tuple[PendingQueryState, bytes]:
         """Re-issues a pending query with a fresh TXID/port and the learned RFC 7873 server cookie."""

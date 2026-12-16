@@ -321,3 +321,77 @@ class AmplificationGuardReport:
     legit_resolved: int
     legit_availability_pct: float
     mean_guard_eval_us: float
+
+
+@dataclass(frozen=True)
+class QuantileVarianceSummary:
+    operation: str
+    trials: int
+    samples_per_trial: int
+    mean_us: float
+    std_us: float
+    cv: float
+    ci95_low_us: float
+    ci95_high_us: float
+    p25_us: float
+    p50_us: float
+    p75_us: float
+    iqr_us: float
+    p95_us: float
+    p99_us: float
+    tail_ratio_p99_p50: float
+    throughput_ops_s: float
+
+
+@dataclass(frozen=True)
+class BirthdayCollisionPoint:
+    profile: str
+    port_pool_size: int
+    concurrent_queries_q: int
+    spoofs_per_trial: int
+    trials: int
+    effective_entropy_bits: float
+    theoretical_collision_prob_pct: float
+    empirical_poisoned_trials: int
+    empirical_poison_rate_pct: float
+    legitimate_resolved: int
+    mean_validation_us: float
+
+
+@dataclass(frozen=True)
+class ResolverThreadContentionPoint:
+    profile: str
+    cookie_algorithm: str
+    workers: int
+    total_queries: int
+    spoofs_per_query: int
+    legitimate_resolved: int
+    poisoned_trials: int
+    spoofs_rejected: int
+    wall_time_s: float
+    throughput_qps: float
+    p50_latency_us: float
+    p95_latency_us: float
+    p99_latency_us: float
+    tail_ratio_p99_p50: float
+
+
+@dataclass(frozen=True)
+class SecurityInvariantResult:
+    invariant_id: str
+    name: str
+    rfc_reference: str
+    trials: int
+    passed_trials: int
+    passed: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class SecurityProofAuditReport:
+    total_invariants: int
+    passed_invariants: int
+    total_trials: int
+    passed_trials: int
+    all_passed: bool
+    results: List[SecurityInvariantResult]
