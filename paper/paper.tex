@@ -2,9 +2,18 @@
 \IEEEoverridecommandlockouts
 \usepackage{cite}
 \usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
 \usepackage{booktabs}
 \usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{array}
 \usepackage{url}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
 
 \begin{document}
 
@@ -18,39 +27,372 @@ tondroraman83@gmail.com}
 \maketitle
 
 \begin{abstract}
-Off-path recursive DNS resolvers remain vulnerable to Kaminsky-style cache poisoning when predictable transaction identifiers (TXIDs), static UDP source ports, or leaked tuple states allow forged authoritative answers to win the resolution race. While RFC~5452 source-port randomization expands blind guessing complexity from $2^{16}$ to roughly $2^{32}$ states, high-rate bursts still exhibit non-zero collision probability and collapse when an adversary predicts or observes \texttt{(TXID, port)} tuples. We present \textbf{DNS-Cookie-Race-Shield}, a layered Red/Blue engine pairing a cycle-guarded RFC~1035 wire codec with RFC~5452 CSPRNG tuple binding, \texttt{draft-vixie-dnsext-dns0x20} mixed-case validation, RFC~2181 bailiwick glue sanitization, and RFC~7873 EDNS(0) DNS Cookies (\texttt{SipHash-2-4} and OpenSSL \texttt{HMAC-SHA256}) with \texttt{BADCOOKIE} (\texttt{RCODE 23}) challenge recovery. Evaluated on a 16-core Intel Core Ultra 9 285H (Linux \texttt{7.0.0-44-generic}, Python 3.14.4, OpenSSL C) across simulated races and isolated \texttt{127.0.0.1} UDP loopback sockets, OpenSSL \texttt{HMAC-SHA256} cookies sign in 4.38~$\mu$s and verify in 4.69~$\mu$s (207,706.9~ops/s), while pure-Python \texttt{SipHash-2-4} signs in 16.80~$\mu$s and verifies in 18.18~$\mu$s. Across 200 Kaminsky race trials (128 spoofs/trial), a static baseline suffered 200/200 (100.0\%) poisoning and RFC~5452 alone suffered 1/200 (0.5\%) random collisions, whereas \texttt{FULL\_COOKIE\_SHIELD} achieved 0/200 (0.0\%) poisoning at 19.86~$\mu$s mean validation latency. Under exact \texttt{(TXID, port)} oracle leaks, RFC~5452 collapsed (100/100 poisoned) while \texttt{FULL\_COOKIE\_SHIELD} blocked 100\% of forged responses, and live \texttt{127.0.0.1} UDP loopback races confirmed 0/50 (0.0\%) poisoning versus 50/50 (100.0\%) on the baseline.
+Off-path recursive DNS resolvers remain vulnerable to Kaminsky-style cache poisoning whenever predictable transaction identifiers (TXIDs), constrained UDP source ports, or side-channel tuple leaks allow forged authoritative answers to win the resolution race. While RFC~5452 source-port randomization expands blind guessing complexity from $2^{16}$ to roughly $2^{32}$ states, high-rate bursts under carrier-grade NAT port pools still exhibit non-zero collision probability and collapse immediately when an adversary observes or infers active \texttt{(TXID, port)} tuples. We present \textbf{DNS-Cookie-Race-Shield}, a layered Red/Blue protocol defense and evaluation engine pairing a cycle-guarded RFC~1035 wire codec with RFC~5452 CSPRNG tuple binding, \texttt{draft-vixie-dnsext-dns0x20} mixed-case validation, RFC~2181 atomic bailiwick glue sanitization, and RFC~7873 EDNS(0) DNS Cookies (\texttt{SipHash-2-4} and OpenSSL \texttt{HMAC-SHA256}) with \texttt{BADCOOKIE} (\texttt{RCODE 23}) challenge recovery, adaptive race escalation, and separated-bucket Response Rate Limiting (RRL). Evaluated on a 16-core Intel Core Ultra 9 285H (Linux \texttt{7.0.0-44-generic}, Python 3.14.4, OpenSSL C) across simulated races and isolated \texttt{127.0.0.1} UDP/TCP and \texttt{AF\_UNIX} sockets, OpenSSL \texttt{HMAC-SHA256} cookies sign in 4.38~$\mu$s (221,763.1~ops/s) and verify in 4.69~$\mu$s (207,706.9~ops/s), outperforming pure-Python \texttt{SipHash-2-4} by 3.8$\times$. Across 200 Kaminsky race trials (128 spoofs/trial), a static baseline suffered 200/200 (100.0\%) poisoning and RFC~5452 alone suffered 1/200 (0.5\%) random collisions, whereas full cookie shielding achieved 0/200 (0.0\%) poisoning at 19.86~$\mu$s mean validation latency. Under constrained NAT port pools ($P=4, q=32, S=512$), RFC~5452 suffered 11/200 (5.50\%) poisoning while cookie shielding maintained 0/200 (0.00\%). Under exact \texttt{(TXID, port)} oracle leaks and \texttt{0x20}-stripping forwarders, cookie-guarded fallback sustained 100/100 (100.0\%) availability and 0/100 (0.0\%) poisoning, while separated-bucket RRL suppressed spoofed \texttt{TXT} reflection amplification from 16.67$\times$ to 0.26$\times$--0.39$\times$. Finally, automated property-based verification confirmed 8/8 security invariants across 281 deterministic trials.
 \end{abstract}
 
 \begin{IEEEkeywords}
-DNS Security, Cache Poisoning, Kaminsky Attack, RFC 7873, DNS Cookies, RFC 5452, SipHash-2-4, 0x20 Encoding.
+DNS Security, Cache Poisoning, Kaminsky Attack, RFC 7873, DNS Cookies, RFC 5452, SipHash-2-4, 0x20 Encoding, Response Rate Limiting.
 \end{IEEEkeywords}
 
-\section{Introduction \& Threat Model}
-The Kaminsky attack~\cite{kaminsky2008blackops} circumvents DNS TTL protections by issuing queries for randomized subdomains (\texttt{k0.target.example}, \texttt{k1.target.example}) to force upstream cache misses while flooding the recursive resolver with forged authoritative answers~\cite{mockapetris1987dns}. A single matching packet injects rogue \texttt{NS} delegation and glue \texttt{A} records for the parent zone. RFC~5452~\cite{hubert2009measures} mitigates naive blind guessing using 16-bit CSPRNG TXIDs and ephemeral UDP source ports, yet unauthenticated transport randomness remains exposed to high-rate collision bursts, NAT port predictability, and tuple-leak side channels.
+\section{Introduction}
+The Domain Name System (DNS)~\cite{mockapetris1987dns,hoffman2024terminology} underpins nearly every Internet transaction by translating human-readable domain names into routable network addresses over stateless UDP transport. Because recursive resolvers cache resource records (RRs) to amortize upstream lookup latency, corrupting a resolver's cache enables an adversary to silently redirect traffic for entire domains without compromising the authoritative server or sitting on the network path. In 2008, Kaminsky~\cite{kaminsky2008blackops} demonstrated that per-record Time-To-Live (TTL) barriers do not protect recursive caches: by querying randomized non-existent subdomains (\texttt{k0.target.example}, \texttt{k1.target.example}), an off-path attacker forces repeated cache misses while racing forged authoritative responses carrying rogue \texttt{NS} delegation and glue \texttt{A} records for the parent zone.
 
-We consider an off-path adversary $\mathcal{A}$ capable of: (1) inducing cache misses via randomized subdomains; (2) blasting forged UDP responses carrying in-bailiwick or out-of-bailiwick \texttt{NS}/glue payloads; and (3) using exact \texttt{(TXID, port)} oracle leaks with lowercase \texttt{QNAME}s and forged EDNS(0) cookie options.
+The IETF responded with RFC~5452~\cite{hubert2009measures}, mandating cryptographically random 16-bit Transaction Identifiers (TXIDs) and ephemeral UDP source-port randomization across \texttt{[1024, 65535]}, expanding the blind guessing space from $2^{16}$ to nearly $2^{32}$ states. Concurrently, Dagon et al.~\cite{dagon2008dns0x20} and Vixie and Dagon~\cite{vixie2008dns0x20} proposed \texttt{0x20}-bit encoding to add case-randomization entropy across ASCII labels in the \texttt{QNAME}. Yet unauthenticated transport randomness has repeatedly proven brittle in practice. Carrier-grade NAT (CGNAT) gateways and stateful firewalls frequently shrink available ephemeral port pools, re-enabling birthday collisions across concurrent pending queries. Worse, operating-system side channels such as ICMP rate-limiting in SAD DNS~\cite{man2020saddns,man2021resurrections} and forwarder boundary flaws~\cite{zheng2020forwarders,li2023maginot} allow off-path attackers to infer or bypass active \texttt{(TXID, port)} tuples. Meanwhile, middleboxes and legacy forwarders that normalize \texttt{QNAME}s to lowercase force operators into a painful trade-off: strict \texttt{0x20} enforcement destroys availability, whereas naive lowercase fallback re-exposes the resolver to exact-tuple spoofing.
 
-\section{Layered Protocol \& Defense Architecture}
-\texttt{DnsWireCodec} provides zero-dependency RFC~1035 framing, RFC~6891~\cite{damas2013edns0} \texttt{OPT} records (\texttt{TYPE=41}, 12-bit extended RCODE \texttt{BADCOOKIE=23}), cyclic pointer-loop rejection, and exact-case label compression so \texttt{0x20} casing~\cite{vixie2008dns0x20} is preserved on the wire.
+Although DNSSEC~\cite{arends2005dnssec_intro,arends2005dnssec_rr,arends2005dnssec_proto} provides end-to-end cryptographic origin authentication, global signing and validation remain incomplete~\cite{chung2017dnssec}, and complex validation paths introduce algorithmic-complexity denial-of-service risks~\cite{heftrig2024keytrap}. Encrypted transports such as DNS-over-TLS (DoT)~\cite{hu2016dot}, DNS-over-HTTPS (DoH)~\cite{hoffman2018doh}, and DNS-over-QUIC (DoQ)~\cite{huitema2022doq} primarily secure the stub-to-resolver leg rather than unauthenticated recursive-to-authoritative UDP traffic, while incurring connection and handshake overhead~\cite{bottger2019doh,hounsel2020web}. RFC~7873~\cite{eastlake2016dnscookies} (updated by RFC~9018~\cite{sury2021cookies}) offers a lightweight, hop-by-hop cryptographic defense for UDP DNS via EDNS(0)~\cite{damas2013edns0} Client and Server Cookies, yet real-world measurement studies show sparse deployment and subtle operational pitfalls~\cite{davis2021cookiejar}.
 
-\texttt{ShieldedRecursiveResolver} enforces six ordered gates prior to cache insertion: (1) wire/flag integrity; (2) RFC~5452 CSPRNG 16-bit TXID, ephemeral UDP port (\texttt{[1024, 65535]}), and tuple binding; (3) \texttt{Dns0x20Encoder} exact bit-5 case echo with optional cookie-guarded downgrade (\texttt{rebuild\_0x20\_fallback\_query}); (4) RFC~7873~\cite{eastlake2016dnscookies} EDNS(0) Option Code~10 cookie validation with automatic \texttt{BADCOOKIE} retry over UDP (\texttt{rebuild\_badcookie\_retry}) and RFC~7873 Section~5.3 bypass over TCP~\cite{dickinson2016dnstcp}; (5) authenticated \texttt{TC=1} TCP/stream fallback (\texttt{rebuild\_tcp\_fallback\_query}) executed strictly after cookie verification so forged \texttt{TC=1} frames are dropped pre-TCP; and (6) atomic pre-commit \texttt{BailiwickFilter}~\cite{elz1997clarifications} sanitization verifying all Answer, Authority, and Additional records against \texttt{zone\_apex} before mutating the LRU cache. \texttt{AuthoritativeDualStackDaemon} and \texttt{CaseStrippingForwarderDaemon} expose concurrent \texttt{127.0.0.1} UDP/TCP and \texttt{AF\_UNIX} \texttt{SOCK\_DGRAM}/\texttt{SOCK\_STREAM} endpoints via \texttt{selectors.DefaultSelector}. \texttt{DnsCookieEngine} supports both RFC~7873 Appendix~B.1 16-byte \texttt{SipHash-2-4}~\cite{aumasson2012siphash} and 24-byte OpenSSL \texttt{HMAC-SHA256} server cookies with timestamp bounds, dual-secret rotation grace, and constant-time comparison under \texttt{RLock} synchronization. When \texttt{adaptive\_escalation} is enabled, mismatch bursts transition the authoritative peer from \texttt{NORMAL} to \texttt{ELEVATED}, rotating away from probed ports, enforcing strict \texttt{0x20} over UDP unless a Server Cookie is present, optionally escalating to TCP, and self-healing back to \texttt{NORMAL} after \texttt{cooldown\_clean\_responses} consecutive clean answers. On the authoritative server, \texttt{DnsAmplificationRateGuard} implements RFC~7873 Section~5.4 reflection protection using separated unauthenticated/authenticated prefix token buckets (\texttt{/24} IPv4, \texttt{/48} IPv6), per-\texttt{(prefix, qname, qtype)} identical-tuple RRL throttling, and a \texttt{SLIP\_TC} stride (\texttt{slip\_ratio=4}) paired with silent drops.
+In this paper, we design, implement, and empirically evaluate \textbf{DNS-Cookie-Race-Shield}, a unified Red/Blue DNS security testbed and defense architecture that integrates RFC~5452 tuple binding, \texttt{0x20} mixed-case verification, RFC~7873 cryptographic cookies with dual-secret epoch rotation, atomic RFC~2181~\cite{elz1997clarifications} bailiwick sanitization, adaptive race escalation, and RFC~7873 Section~5.4 Response Rate Limiting (RRL)~\cite{vixie2012rrl}.
+
+\subsection{Contributions}
+This work makes four concrete technical contributions:
+\begin{enumerate}
+    \item \textbf{Ordered Six-Gate Pre-Cache Defense Pipeline:} We formalize and implement a sequential pre-cache validation pipeline that enforces wire/pointer-loop safety, 5-tuple binding, \texttt{0x20} bit-5 verification, constant-time RFC~7873 cookie authentication (\texttt{SipHash-2-4} and OpenSSL \texttt{HMAC-SHA256}), post-authentication \texttt{TC=1} TCP fallback, and atomic bailiwick sanitization prior to cache mutation.
+    \item \textbf{Cookie-Guarded \texttt{0x20} Fallback \& Adaptive Escalation:} We resolve the middlebox case-stripping dilemma by gating lowercase \texttt{0x20} retries on verified 64-bit Client Cookies, sustaining 100.0\% availability and 0.0\% poisoning even under exact \texttt{(TXID, port)} oracle leaks, paired with a self-healing \texttt{NORMAL} $\leftrightarrow$ \texttt{ELEVATED} anti-race state machine.
+    \item \textbf{Dual-Bucket Reflection RRL:} We implement an authoritative rate guard that isolates unauthenticated and cookie-authenticated prefix token buckets (\texttt{/24} IPv4, \texttt{/48} IPv6) and applies per-\texttt{(prefix, qname, qtype)} tuple RRL with \texttt{TC=1} slip throttling, suppressing \texttt{TXT} amplification from 16.67$\times$ to 0.26$\times$--0.39$\times$ without starving legitimate clients on the same subnet.
+    \item \textbf{Reproducible Benchmarks \& Property-Based Audit:} We quantify microbenchmark dispersion (20-trial Student-$t$ 95\% CIs), NAT-constrained birthday collision scaling matching analytical predictions, shared-lock thread contention across $w \in \{1..16\}$ workers, and automated verification of 8 security invariants across 281 deterministic trials over isolated \texttt{127.0.0.1} and \texttt{AF\_UNIX} sockets.
+\end{enumerate}
+
+\section{Background and Threat Model}
+
+\subsection{DNS Resolution and Kaminsky Cache Poisoning}
+In standard recursive resolution (RFC~1035~\cite{mockapetris1987dns}), a stub client queries a recursive resolver, which iteratively queries root, TLD, and authoritative name servers over UDP port 53. A recursive resolver tracks each outbound query via a pending state tuple:
+\begin{equation}
+\tau = (\text{TXID}, p_{\text{src}}, \text{QNAME}, \text{QTYPE}, \text{IP}_{\text{auth}}, p_{\text{auth}})
+\end{equation}
+where $\text{TXID} \in \{0,\dots,65535\}$ is the 16-bit header identifier and $p_{\text{src}}$ is the resolver's UDP source port. When an answer arrives matching $\tau$, the resolver caches the Answer, Authority, and Additional sections for the advertised TTL.
+
+Prior to 2008, many resolvers used static or predictable source ports and sequential TXIDs. If an attacker queried \texttt{www.target.example} directly, an existing cached entry prevented re-querying until TTL expiration. Kaminsky~\cite{kaminsky2008blackops} bypassed TTL pinning by triggering queries for uncached random labels (\texttt{k\_i.target.example}) while simultaneously flooding the resolver with forged responses containing an authoritative \texttt{NS} delegation for \texttt{target.example} pointing to \texttt{ns.attacker.example} and an Additional glue \texttt{A} record. Because the parent zone delegation is cached once a single race succeeds, the attacker hijacks the entire domain.
+
+\subsection{Limits of Transport Randomness and Middlebox Interference}
+RFC~5452~\cite{hubert2009measures} mandates CSPRNG selection of both the 16-bit TXID and ephemeral UDP source port ($p_{\text{src}} \in [1024, 65535]$), raising single-packet blind guessing difficulty to $2^{16} \times 64512 \approx 2^{31.98}$ states. However, three real-world factors erode this margin:
+\begin{itemize}
+    \item \textbf{NAT Port Compression:} Carrier-grade NATs and enterprise firewalls restrict $p_{\text{src}}$ to small pools ($P \ll 64512$). Combined with multiple concurrent pending queries $q$ for the same QNAME (the birthday paradox), collision probability rises sharply.
+    \item \textbf{Side-Channel Tuple Leaks:} Attacks such as SAD DNS~\cite{man2020saddns,man2021resurrections} use global ICMP rate-limit side channels to probe and identify open UDP source ports in real time, collapsing port entropy to zero and reducing the search space to 16-bit TXID guessing (or zero if TXID is also leaked).
+    \item \textbf{\texttt{0x20} Middlebox Normalization:} While \texttt{dns0x20}~\cite{dagon2008dns0x20,vixie2008dns0x20} adds $b_{0\text{x}20}$ bits of entropy equal to the number of ASCII letters in \texttt{QNAME}, forwarders that canonicalize labels to lowercase break strict \texttt{0x20} verification, forcing resolvers either to drop valid answers or to fall back to unauthenticated lowercase acceptance~\cite{zheng2020forwarders}.
+    \item \textbf{Partial-Commit Bailiwick Bugs:} Naive parsers that cache Answer records as they are decoded before inspecting Authority or Additional glue records risk partial cache taint even when out-of-bailiwick glue is subsequently detected.
+\end{itemize}
+
+\subsection{Formal Threat Model}
+We consider an off-path network adversary $\mathcal{A}$ who cannot intercept or modify packets on the legitimate recursive-to-authoritative path in real time, but possesses the following capabilities:
+\begin{enumerate}
+    \item \textbf{Cache-Miss Induction:} $\mathcal{A}$ can issue arbitrary DNS queries to the target recursive resolver for randomized subdomains under a victim zone \texttt{target.example}, forcing repeated upstream UDP resolutions.
+    \item \textbf{High-Rate Forged Response Flooding:} $\mathcal{A}$ can transmit bursts of $S$ spoofed UDP datagrams per query claiming to originate from $\text{IP}_{\text{auth}}:53$, carrying forged \texttt{NS} delegations, out-of-bailiwick Additional glue \texttt{A} records, forged \texttt{TC=1} truncation flags, or malformed/cyclic RFC~1035 compression pointers.
+    \item \textbf{Tuple Oracle \& Cookie Guessing:} In oracle-leak regimes, $\mathcal{A}$ knows the exact active $(\text{TXID}, p_{\text{src}})$ pair for a pending query and injects canonical lowercase \texttt{QNAME} spoofs alongside randomized 24-byte EDNS(0) Option~10 cookie guesses. $\mathcal{A}$ cannot forge valid \texttt{SipHash-2-4} or \texttt{HMAC-SHA256} tags without the secret keys $K_{\text{client}}$ or $K_{\text{server}}$.
+    \item \textbf{Reflection/Amplification Abuse:} $\mathcal{A}$ can send small spoofed-source \texttt{TXT} queries to the authoritative server, including up to 20\% requests replaying previously harvested legitimate Server Cookies from a shared \texttt{/24} prefix, aiming to amplify outbound bandwidth toward a victim IP while starving genuine clients on the same prefix.
+\end{enumerate}
+
+\section{Related Work}
+Research on DNS cache poisoning and amplification spans transport randomization, cryptographic authentication, encrypted channels, and authoritative rate limiting. Table~\ref{tab:related_work} summarizes how prior defenses compare against the seven threat vectors addressed by DNS-Cookie-Race-Shield.
+
+\begin{table*}[t]
+\caption{Comparison of DNS Cache Poisoning and Amplification Defenses Across Threat Vectors}
+\begin{center}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Mechanism / System} & \textbf{Blind Race} & \textbf{NAT Birthday} & \textbf{Tuple Oracle} & \textbf{0x20 Strip} & \textbf{Forged TC=1} & \textbf{OOB Glue} & \textbf{Reflection} \\
+\midrule
+Static UDP (RFC 1035~\cite{mockapetris1987dns}) & Vulnerable & Vulnerable & Vulnerable & N/A & Vulnerable & Partial & Vulnerable \\
+Source-Port Rand. (RFC 5452~\cite{hubert2009measures}) & Mitigated & Vulnerable & Vulnerable & N/A & Vulnerable & Mitigated & Vulnerable \\
+\texttt{0x20} Case Encoding~\cite{dagon2008dns0x20,vixie2008dns0x20} & Strong & Strong & Mitigated & Availability Loss & Vulnerable & N/A & Vulnerable \\
+DNSSEC (RFC 4033--4035~\cite{arends2005dnssec_intro}) & Immune & Immune & Immune & Immune & Mitigated & Immune & Amplifies \\
+DoT / DoH / DoQ~\cite{hu2016dot,hoffman2018doh,huitema2022doq} & Stub-Leg Only & Stub-Leg Only & Stub-Leg Only & Stub-Leg Only & TCP/QUIC Safe & N/A & Mitigated \\
+Classic DNS RRL~\cite{vixie2012rrl} & N/A & N/A & N/A & N/A & N/A & N/A & Mitigated \\
+Standalone RFC 7873~\cite{eastlake2016dnscookies,sury2021cookies} & Strong & Strong & Strong & N/A & Unordered Risk & N/A & Partial \\
+\textbf{DNS-Cookie-Race-Shield} & \textbf{Eliminated} & \textbf{Eliminated} & \textbf{Eliminated} & \textbf{Cookie-Guarded} & \textbf{Post-Auth} & \textbf{Atomic} & \textbf{Dual-Bucket} \\
+\bottomrule
+\end{tabular}%
+}
+\label{tab:related_work}
+\end{center}
+\end{table*}
+
+\subsection{Off-Path Cache Poisoning and Side Channels}
+Following Kaminsky's 2008 disclosure~\cite{kaminsky2008blackops} and RFC~5452~\cite{hubert2009measures}, researchers uncovered multiple structural bypasses of transport randomization. Herzberg and Shulman~\cite{herzberg2013fragmentation} showed that oversized UDP responses trigger IP fragmentation, stripping UDP port and TXID headers from trailing fragments and enabling off-path fragment injection. Zheng et al.~\cite{zheng2020forwarders} demonstrated cache poisoning against DNS forwarding devices that fail to validate upstream state or strip security extensions. Man et al.~\cite{man2020saddns,man2021resurrections} introduced SAD DNS, exploiting ICMP rate-limiting side channels in Linux, Windows, and macOS network stacks to scan active resolver source ports in seconds. More recently, Li et al.~\cite{li2023maginot} exposed bailiwick-check inconsistencies in conditional resolvers (MaginotDNS), while Jiang et al.~\cite{jiang2012ghost} and Li et al.~\cite{li2023phoenix} showed how delegation and revocation edge cases keep revoked domains resolvable (Ghost/Phoenix Domain). Our work directly addresses tuple-oracle leaks, forwarder case-stripping, and atomic bailiwick enforcement prior to cache commit.
+
+\subsection{Cryptographic DNS and Encrypted Transports}
+DNSSEC~\cite{arends2005dnssec_intro,arends2005dnssec_rr,arends2005dnssec_proto} signs zone RRsets with asymmetric keys, defeating off-path forgery when zones are signed and resolvers validate. However, longitudinal studies~\cite{chung2017dnssec} reveal incomplete global deployment, and Heftrig et al.~\cite{heftrig2024keytrap} demonstrated that permissive DNSSEC validation rules enable single-packet CPU exhaustion (KeyTrap). Aggressive negative caching (RFC~8020~\cite{bortzmeyer2016nxdomain}, RFC~8198~\cite{fujiwara2017aggressive}) reduces unnecessary upstream queries, while Extended DNS Errors (RFC~8914~\cite{kumari2020ede}) aid diagnostics. Encrypted transports such as DoT~\cite{hu2016dot}, DoH~\cite{hoffman2018doh}, and DoQ~\cite{huitema2022doq} protect stub-to-recursive confidentiality and integrity at the cost of TLS/QUIC handshake latency~\cite{bottger2019doh,hounsel2020web}, leaving recursive-to-authoritative UDP exposed unless hop-by-hop authentication is present. RFC~7873~\cite{eastlake2016dnscookies} and RFC~9018~\cite{sury2021cookies} fill this gap with symmetric cookies; Davis and Deccio~\cite{davis2021cookiejar} measured real-world cookie adoption and highlighted the need for robust \texttt{BADCOOKIE} handling and key rotation.
+
+\subsection{DNS Amplification and Response Rate Limiting}
+Stateless UDP DNS is a primary vector for Distributed Reflection Denial-of-Service (DRDoS) attacks~\cite{rossow2014amplification}. Vixie and Schryver~\cite{vixie2012rrl} introduced DNS RRL to throttle identical responses per subnet with probabilistic \texttt{TC=1} slip packets. Subsequent work uncovered recursive amplification and pulsing attacks including NXNSAttack~\cite{afek2020nxnsattack}, TsuNAME~\cite{moura2021tsuname}, and DNSBomb~\cite{li2024dnsbomb}. As noted in RFC~7873 Section~5.4, combining DNS Cookies with RRL allows authoritative servers to grant higher rate limits to cookie-authenticated clients while isolating unauthenticated spoofed floods. Our dual-bucket rate guard implements and quantifies this isolation under mixed unauthenticated and harvested-cookie floods.
+
+\section{System and Protocol Design}
+
+\subsection{Wire Framing and Exact-Case Compression}
+The wire codec implements zero-dependency RFC~1035 serialization and parsing for the 12-byte header (\texttt{!HHHHHH}), standard resource records (\texttt{A}, \texttt{AAAA}, \texttt{NS}, \texttt{CNAME}, \texttt{TXT} with multi-chunk support), RFC~7766~\cite{dickinson2016dnstcp} \texttt{!H}-prefixed TCP framing, and RFC~6891~\cite{damas2013edns0} \texttt{OPT} (\texttt{TYPE=41}) pseudo-records carrying 12-bit extended RCODEs (\texttt{BADCOOKIE = 23} encoded in the upper 8 bits of the \texttt{OPT} TTL field) and EDNS(0) Option Code~10 (\texttt{COOKIE}).
+
+Two design properties prevent subtle wire-level attacks:
+\begin{enumerate}
+    \item \textbf{Cycle-Guarded Pointer Decompression:} Name decoding maintains a set of visited byte offsets within the packet buffer. Any compression pointer (\texttt{0xC000}) referencing a previously visited offset or pointing forward/out-of-bounds raises a wire error before RDATA parsing, preventing infinite loops and parser crashes.
+    \item \textbf{Exact-Case Suffix Compression:} Outbound label compression indexes domain suffixes by exact ASCII case rather than canonical lowercase. Consequently, bit-5 randomization applied by \texttt{0x20} encoding in the \texttt{QNAME} is preserved verbatim on the wire even when Answer or Authority records compress against the question suffix.
+\end{enumerate}
+
+\subsection{Cryptographic DNS Cookie Engine}
+The cookie engine implements RFC~7873 Client and Server Cookies under thread-safe re-entrant locking (\texttt{RLock}). For an authoritative server IP $\text{IP}_{\text{srv}}$ and client IP $\text{IP}_{\text{cli}}$, the resolver computes an 8-byte Client Cookie $C_{\text{cli}}$ using a local 16-byte secret $K_{\text{cli}}$ and \texttt{SipHash-2-4}~\cite{aumasson2012siphash}:
+\begin{equation}
+C_{\text{cli}} = \text{SipHash-2-4}(K_{\text{cli}}, \text{IP}_{\text{srv}} \parallel \text{IP}_{\text{cli}}) \in \{0,1\}^{64}
+\end{equation}
+Upon receiving a query with $C_{\text{cli}}$, the authoritative server constructs a Server Cookie $C_{\text{srv}}$ packing a 4-byte metadata prefix ($v=1 \parallel \text{reserved}_{3\text{B}}$), a 4-byte big-endian Unix timestamp $t_{\text{srv}}$, and a cryptographic tag $\sigma$:
+\begin{equation}
+M = v \parallel \text{0x000000} \parallel t_{\text{srv}}, \quad C_{\text{srv}} = M \parallel \sigma
+\end{equation}
+We support two PRF backends for $\sigma$:
+\begin{itemize}
+    \item \textbf{SipHash-2-4 (RFC~7873 Appendix~B.1):} Uses a 16-byte server secret $K_{\text{srv}}$ to produce an 8-byte tag $\sigma = \text{SipHash-2-4}(K_{\text{srv}}, C_{\text{cli}} \parallel M \parallel \text{IP}_{\text{cli}})$, yielding a compact 16-byte Server Cookie.
+    \item \textbf{OpenSSL HMAC-SHA256 (RFC~2104~\cite{krawczyk1997hmac}):} Uses a 32-byte server secret $K_{\text{srv}}$ via C-backed OpenSSL bindings to compute a 16-byte truncated tag $\sigma = \text{HMAC-SHA256}(K_{\text{srv}}, C_{\text{cli}} \parallel M \parallel \text{IP}_{\text{cli}})[0{:}16]$, yielding a 24-byte Server Cookie.
+\end{itemize}
+Verification checks freshness ($0 \le t_{\text{now}} - t_{\text{srv}} \le \Delta_{\max}$, default $\Delta_{\max}=300$~s) and compares $\sigma$ in constant time against the active epoch $E$ secret $K_{\text{srv}}^{(E)}$ and, during dual-secret rotation grace, the previous epoch $E-1$ secret $K_{\text{srv}}^{(E-1)}$. When an $E-1$ cookie is accepted, the server directly refreshes the response with a fresh epoch-$E$ cookie. Evicted $E-2$ or forged cookies over UDP trigger an extended \texttt{BADCOOKIE} (\texttt{RCODE=23}) challenge containing a valid Server Cookie, whereas over TCP (RFC~7766) the server honors RFC~7873 Section~5.3 by omitting \texttt{BADCOOKIE} challenges because the TCP three-way handshake already verifies source-IP reachability.
+
+\subsection{Ordered Six-Gate Pre-Cache Defense Pipeline}
+Before any inbound response can mutate the recursive LRU cache, it must pass six ordered validation gates illustrated in Fig.~\ref{fig:pipeline} and formalized in Algorithm~\ref{alg:pipeline}.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+    node distance=0.45cm and 0.65cm,
+    gate/.style={rectangle, draw=black!80, fill=blue!6, rounded corners=3pt, minimum width=2.35cm, minimum height=1.05cm, align=center, font=\scriptsize},
+    reject/.style={rectangle, draw=red!70!black, fill=red!6, rounded corners=2pt, minimum width=1.8cm, minimum height=0.55cm, align=center, font=\tiny},
+    action/.style={rectangle, draw=teal!70!black, fill=teal!8, rounded corners=3pt, minimum width=2.1cm, minimum height=0.75cm, align=center, font=\scriptsize},
+    arrow/.style={->, >=Stealth, thick},
+    rarrow/.style={->, >=Stealth, thin, draw=red!70!black, dashed}
+]
+\node[gate] (g1) {\textbf{Gate 1}\\Wire \& Flag\\Integrity};
+\node[gate, right=of g1] (g2) {\textbf{Gate 2}\\RFC 5452\\5-Tuple Binding};
+\node[gate, right=of g2] (g3) {\textbf{Gate 3}\\0x20 Bit-5\\Case Match};
+\node[gate, right=of g3] (g4) {\textbf{Gate 4}\\RFC 7873\\Cookie \& RCODE 23};
+\node[gate, right=of g4] (g5) {\textbf{Gate 5}\\Post-Auth\\TC=1 Check};
+\node[gate, right=of g5] (g6) {\textbf{Gate 6}\\Atomic RFC 2181\\Bailiwick Filter};
+
+\node[reject, below=0.55cm of g1] (r1) {Drop Malformed /\\Non-Response};
+\node[reject, below=0.55cm of g2] (r2) {Drop Tuple /\\TXID / Port};
+\node[action, below=0.55cm of g3] (a3) {Cookie-Guarded\\0x20 Fallback?};
+\node[action, below=0.55cm of g4] (a4) {BADCOOKIE\\Retry (New Tuple)};
+\node[action, below=0.55cm of g5] (a5) {TCP / AF\_UNIX\\Stream Fallback};
+\node[action, below=0.55cm of g6] (a6) {Commit Atomic\\LRU Cache};
+
+\draw[arrow] (g1) -- (g2);
+\draw[arrow] (g2) -- (g3);
+\draw[arrow] (g3) -- (g4);
+\draw[arrow] (g4) -- (g5);
+\draw[arrow] (g5) -- (g6);
+
+\draw[rarrow] (g1) -- (r1);
+\draw[rarrow] (g2) -- (r2);
+\draw[arrow, draw=teal!70!black] (g3) -- node[right, font=\tiny]{Strip?} (a3);
+\draw[arrow, draw=teal!70!black] (g4) -- node[right, font=\tiny]{RCODE 23} (a4);
+\draw[arrow, draw=teal!70!black] (g5) -- node[right, font=\tiny]{TC=1} (a5);
+\draw[arrow, draw=teal!70!black] (g6) -- node[right, font=\tiny]{Clean} (a6);
+\end{tikzpicture}
+\caption{Ordered six-gate pre-cache validation pipeline. Forged \texttt{TC=1} packets and \texttt{0x20} downgrade probes are rejected at Gates 2--4 before any TCP connection or cache mutation occurs, while Gate~6 sanitizes Answer, Authority, and Additional sections atomically.}
+\label{fig:pipeline}
+\end{figure*}
+
+\begin{algorithm}[t]
+\caption{Ordered Six-Gate Pre-Cache Response Validation}
+\label{alg:pipeline}
+\begin{algorithmic}[1]
+\Require Inbound packet $B$, $(\text{IP}_s, p_s)$, port $p_d$, pending $\mathcal{P}$
+\Ensure $\{\textsc{Accept}, \textsc{RetryCookie}, \textsc{Retry0x20}, \textsc{RetryTCP}, \textsc{Reject}\}$
+\State $M \gets \textsc{DecodeWire}(B)$ \Comment{Gate 1: cycle-guarded}
+\If{$M = \bot \lor \neg M.\text{is\_response}$}
+    \State \Return $\textsc{Reject}(\text{MALFORMED\_OR\_QUERY})$
+\EndIf
+\State $\pi \gets \mathcal{P}.\text{lookup}(M.\text{qname}, M.\text{qtype}, \text{IP}_s, p_s)$ \Comment{Gate 2}
+\If{$\pi = \bot \lor M.\text{txid} \neq \pi.\text{txid} \lor p_d \neq \pi.\text{port}$}
+    \State \textsc{RecordMismatchBurst}($\text{IP}_s, p_d$)
+    \State \Return $\textsc{Reject}(\text{TUPLE\_MISMATCH})$
+\EndIf
+\State $\text{case\_ok} \gets (M.\text{qname}_{\text{raw}} = \pi.\text{qname}_{0\text{x}20})$ \Comment{Gate 3}
+\If{$\neg \text{case\_ok} \land \text{mode} = \text{strict}$}
+    \State \textsc{RecordMismatchBurst}($\text{IP}_s, p_d$)
+    \State \Return $\textsc{Reject}(\text{CASE\_0X20\_MISMATCH})$
+\EndIf
+\If{$\text{cookie\_enabled}$} \Comment{Gate 4: RFC 7873}
+    \State $(C_{\text{cli}}, C_{\text{srv}}) \gets \textsc{ExtractCookie}(M)$
+    \If{$\neg \textsc{ConstTimeEq}(C_{\text{cli}}, \pi.C_{\text{cli}})$}
+        \State \textsc{RecordMismatchBurst}($\text{IP}_s, p_d$)
+        \State \Return $\textsc{Reject}(\text{COOKIE\_INVALID})$
+    \EndIf
+    \If{$\neg \text{case\_ok} \land \text{mode} = \text{cookie\_guarded}$}
+        \If{$\text{state}(\text{IP}_s) = \text{ELEVATED} \land C_{\text{srv}} = \bot$}
+            \State \Return $\textsc{Reject}(\text{OX20\_DOWNGRADE\_BLOCKED})$
+        \EndIf
+        \State \Return $\textsc{Retry0x20}(\text{lowercase}, \text{new } \tau)$
+    \EndIf
+    \If{$M.\text{rcode} = 23 \land C_{\text{srv}} \neq \bot$}
+        \State $\textsc{CacheServerCookie}(\text{IP}_s, C_{\text{srv}})$
+        \State \Return $\textsc{RetryBadCookie}(\text{new } \tau)$
+    \EndIf
+\EndIf
+\If{$M.\text{tc} = 1$} \Comment{Gate 5: Post-auth truncation}
+    \State \Return $\textsc{RetryTCP}(\pi.\text{qname}, \text{IP}_s)$
+\EndIf
+\If{$\neg \textsc{AtomicBailiwickCheck}(M, \pi.\text{zone\_apex})$} \Comment{Gate 6}
+    \State \Return $\textsc{Reject}(\text{OUT\_OF\_BAILIWICK\_GLUE})$
+\EndIf
+\State $\textsc{CommitCache}(M)$; $\textsc{RecordCleanResponse}(\text{IP}_s)$
+\State \Return $\textsc{Accept}$
+\end{algorithmic}
+\end{algorithm}
+
+Critically, Gate~5 (\texttt{TC=1} truncation) executes strictly *after* Gates~2--4. Forged \texttt{TC=1} datagrams lacking the exact tuple, \texttt{0x20} casing, or 64-bit Client Cookie are dropped pre-TCP without spawning bogus stream connections. Similarly, Gate~6 evaluates Answer, Authority, and Additional sections atomically before touching the cache, eliminating partial-commit taint where an in-bailiwick Answer precedes rogue Additional glue.
+
+\subsection{Birthday Collision and Effective Entropy Model}
+Consider a resolver operating behind a NAT or firewall that restricts ephemeral UDP source ports to a pool of size $P \le 64512$, with $q \ge 1$ concurrent pending queries for the target QNAME and an adversary transmitting $S$ spoofed responses per trial. Let $b_{0\text{x}20}$ denote the number of ASCII alphabetic characters in the randomized QNAME and $b_{\text{cookie}}$ denote the effective cryptographic cookie entropy ($64$~bits for Client Cookie authentication). The effective per-query entropy bits across our four defense profiles are:
+\begin{align}
+H_{\text{eff}}^{\text{static}} &= 16 \\
+H_{\text{eff}}^{\text{rfc5452}} &= 16 + \log_2 P \\
+H_{\text{eff}}^{0\text{x}20} &= 16 + \log_2 P + b_{0\text{x}20} \\
+H_{\text{eff}}^{\text{cookie}} &= 16 + \log_2 P + b_{0\text{x}20} + b_{\text{cookie}}
+\end{align}
+With $q$ open target slots in a space of size $2^{H_{\text{eff}}}$, the probability that at least one of $S$ independent spoofed packets collides with an open slot is:
+\begin{equation}
+P_{\text{coll}}(q, S, H_{\text{eff}}) = 1 - \left(1 - \frac{q}{2^{H_{\text{eff}}}}\right)^S
+\label{eq:collision}
+\end{equation}
+When $P=4$ and $q=32$, RFC~5452 yields only $H_{\text{eff}} = 18.00$~bits, giving $P_{\text{coll}} = 6.06\%$ at $S=512$. Adding 19 alphabetic labels ($b_{0\text{x}20}=19$) raises $H_{\text{eff}}$ to $37.00$~bits ($P_{\text{coll}} \approx 1.19 \times 10^{-7}$), and adding RFC~7873 cookies raises $H_{\text{eff}}$ to $101.00$~bits ($P_{\text{coll}} < 10^{-26}$).
+
+\subsection{Adaptive Anti-Race Escalation and Dual-Bucket RRL}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    state/.style={rectangle, draw=black!80, rounded corners=6pt, minimum width=2.8cm, minimum height=1.25cm, align=center, font=\scriptsize},
+    arrow/.style={->, >=Stealth, thick}
+]
+\node[state, fill=green!10] (norm) {\textbf{NORMAL}\\UDP + Cookie-Guarded\\0x20 Fallback};
+\node[state, fill=orange!15, right=2.1cm of norm] (elev) {\textbf{ELEVATED}\\Port Quarantine +\\Strict 0x20 / TCP};
+
+\draw[arrow, bend left=28] (norm.north east) to node[above, align=center, font=\tiny]{Mismatch Burst $\ge T_{\text{burst}}$\\(e.g., $T_{\text{burst}} = 32$)} (elev.north west);
+\draw[arrow, bend left=28] (elev.south west) to node[below, align=center, font=\tiny]{$C_{\text{clean}} = 10$ Consecutive\\Authenticated Clean Replies} (norm.south east);
+\end{tikzpicture}
+\caption{Adaptive anti-race escalation state machine per authoritative peer. Mismatch bursts trigger port quarantine and strict \texttt{0x20} or TCP escalation, while authenticated clean responses restore normal operation.}
+\label{fig:escalation}
+\end{figure}
+
+Figure~\ref{fig:escalation} and Algorithm~\ref{alg:escalation} detail the per-peer adaptive escalation state machine. When mismatch bursts (TXID, port, \texttt{0x20}, or cookie failures) reach $T_{\text{burst}} = 32$, the peer transitions from \texttt{NORMAL} to \texttt{ELEVATED}. In \texttt{ELEVATED} mode, the resolver quarantines recently probed source ports, blocks UDP \texttt{0x20} downgrade unless a valid Server Cookie is attached, and optionally upgrades queries to TCP. After $C_{\text{clean}} = 10$ consecutive authenticated clean responses, the state machine resets burst counters and returns to \texttt{NORMAL}.
+
+\begin{algorithm}[t]
+\caption{Adaptive Anti-Race Escalation \& Self-Healing Cooldown}
+\label{alg:escalation}
+\begin{algorithmic}[1]
+\Require Event $e \in \{\textsc{Mismatch}, \textsc{CleanReply}\}$, peer $\text{IP}_s$, port $p_d$
+\State $\text{st} \gets \text{PeerState}[\text{IP}_s]$
+\If{$e = \textsc{Mismatch}$}
+    \State $\text{st}.\text{burst} \gets \text{st}.\text{burst} + 1$; $\text{st}.\text{clean\_streak} \gets 0$
+    \State $\text{st}.\text{quarantined\_ports}.\text{add}(p_d)$
+    \If{$\text{st}.\text{mode} = \text{NORMAL} \land \text{st}.\text{burst} \ge T_{\text{burst}}$}
+        \State $\text{st}.\text{mode} \gets \text{ELEVATED}$
+        \State $\text{escalations} \gets \text{escalations} + 1$
+    \EndIf
+\ElsIf{$e = \textsc{CleanReply}$}
+    \If{$\text{st}.\text{mode} = \text{ELEVATED}$}
+        \State $\text{st}.\text{clean\_streak} \gets \text{st}.\text{clean\_streak} + 1$
+        \If{$\text{st}.\text{clean\_streak} \ge C_{\text{clean}}$}
+            \State $\text{st}.\text{mode} \gets \text{NORMAL}$; $\text{st}.\text{burst} \gets 0$
+            \State $\text{st}.\text{quarantined\_ports}.\text{clear}()$
+            \State $\text{deescalations} \gets \text{deescalations} + 1$
+        \EndIf
+    \EndIf
+\EndIf
+\end{algorithmic}
+\end{algorithm}
+
+On the authoritative server, Algorithm~\ref{alg:rrl} enforces RFC~7873 Section~5.4 reflection protection over UDP via three mechanisms: (1) separated per-prefix (\texttt{/24} IPv4, \texttt{/48} IPv6) token buckets for unauthenticated traffic ($r_{\text{unauth}} = 5.0$~rps, burst $10.0$) versus cookie-authenticated traffic ($r_{\text{auth}} = 200.0$~rps, burst $100.0$); (2) per-\texttt{(prefix, qname, qtype)} tuple RRL ($r_{\text{tuple}} = 10.0$~rps, burst $20.0$) to clamp replayed harvested cookies; and (3) a \texttt{SLIP\_TC} stride (\texttt{slip\_ratio=4} in our amplification benchmark) emitting compact header-only \texttt{TC=1} responses while silently dropping remaining excess packets.
+
+\begin{algorithm}[t]
+\caption{Dual-Bucket Authoritative Reflection Rate Guard}
+\label{alg:rrl}
+\begin{algorithmic}[1]
+\Require $\text{IP}_c$, $\text{QNAME}$, $\text{QTYPE}$, $\text{auth} \in \{\top,\bot\}$, transport $T$
+\Ensure Action $\in \{\textsc{Allow}, \textsc{SlipTC}, \textsc{Drop}\}$
+\If{$T = \text{TCP}$}
+    \State \Return $\textsc{Allow}$ \Comment{Source-verified via 3-way handshake}
+\EndIf
+\State $\text{pfx} \gets \textsc{PrefixKey}(\text{IP}_c)$ \Comment{\texttt{/24} IPv4 or \texttt{/48} IPv6}
+\If{$\neg \text{auth}$}
+    \If{$\neg \text{UnauthBkt}[\text{pfx}].\text{take}(r_{\text{unauth}}, B_{\text{unauth}})$}
+        \State \Return $\textsc{SlipOrDrop}(\text{pfx}, \text{slip\_ratio})$
+    \EndIf
+    \State \Return $\textsc{Allow}$
+\EndIf
+\If{$\neg \text{AuthBkt}[\text{pfx}].\text{take}(r_{\text{auth}}, B_{\text{auth}})$}
+    \State \Return $\textsc{SlipOrDrop}(\text{pfx}, \text{slip\_ratio})$
+\EndIf
+\If{$\neg \text{TupleBkt}[(\text{pfx}, \text{QNAME}, \text{QTYPE})].\text{take}(r_{\text{tup}}, B_{\text{tup}})$}
+    \State \Return $\textsc{SlipOrDrop}((\text{pfx}, \text{QNAME}, \text{QTYPE}), \text{slip\_ratio})$
+\EndIf
+\State \Return $\textsc{Allow}$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Security Analysis and Automated Verification}
+
+\subsection{Analytical Security Arguments}
+We analyze the security of the composed pipeline against the adversary $\mathcal{A}$ defined in Section~II-C:
+\begin{itemize}
+    \item \textbf{Unforgeability and Tuple Binding:} Assuming \texttt{SipHash-2-4} and \texttt{HMAC-SHA256} behave as pseudorandom functions (PRFs) under secret keys $K_{\text{cli}}$ and $K_{\text{srv}}$, an off-path adversary lacking $K_{\text{cli}}$ cannot predict the 64-bit Client Cookie with probability exceeding $2^{-64}$ per packet. Even under a complete \texttt{(TXID, port)} oracle leak and lowercase \texttt{QNAME} normalization, Gate~4 rejects forged responses in constant time before Gate~5 or Gate~6 executes.
+    \item \textbf{Client-IP and Epoch Freshness Binding:} Because $C_{\text{srv}}$ binds $C_{\text{cli}} \parallel M \parallel \text{IP}_{\text{cli}}$ and enforces $0 \le t_{\text{now}} - t_{\text{srv}} \le \Delta_{\max}$, a Server Cookie harvested by one client IP cannot be replayed from a different IP, and stale cookies expire deterministically. Dual-secret rotation retains $K_{\text{srv}}^{(E-1)}$ for one epoch to prevent availability drops during key rollover.
+    \item \textbf{Pre-Commit Atomicity and Truncation Ordering:} Evaluating \texttt{TC=1} strictly after Gates~2--4 prevents off-path adversaries from triggering spoofed TCP handshakes (CPU/FD exhaustion). Evaluating bailiwick containment across all three response sections atomically before cache insertion prevents mixed-section poisoning.
+    \item \textbf{Subnet Isolation Under Spoofed Floods:} Separating \texttt{UnauthBucket} from \texttt{AuthBucket} guarantees that an unauthenticated spoofed-IP flood sharing a \texttt{/24} prefix can exhaust only the unauthenticated quota, leaving cookie-authenticated clients on the same subnet unaffected.
+\end{itemize}
+
+\subsection{Property-Based Automated Verification}
+Rather than treating software tests as mathematical proofs, we implemented an automated property-based verification auditor (\texttt{DnsSecurityProofAuditor}) that executes 281 deterministic adversarial trials across eight protocol invariants (\texttt{INV-1} through \texttt{INV-8}). As summarized in Table~\ref{tab:invariants}, all 8/8 invariants (281/281 trials) passed. Notably, during initial development, \texttt{INV-6} exposed and eliminated a partial-commit ordering bug in which an in-bailiwick Answer record could be cached before a rogue Additional glue record rejected the packet.
+
+\begin{table}[t]
+\caption{Automated Property-Based Security Verification (INV-1..INV-8)}
+\begin{center}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llccl}
+\toprule
+\textbf{ID} & \textbf{Invariant Property} & \textbf{RFC Ref.} & \textbf{Trials} & \textbf{Status} \\
+\midrule
+\texttt{INV-1} & Cyclic pointer \& truncation bounds & 1035 / 6891 & 45/45 & PASS \\
+\texttt{INV-2} & 5-tuple \& CSPRNG entropy binding & 5452 & 50/50 & PASS \\
+\texttt{INV-3} & \texttt{0x20} \& cookie-guarded fallback & \texttt{dns0x20} & 48/48 & PASS \\
+\texttt{INV-4} & Constant-time cookie \& IP binding & 7873 \S5.1 & 46/46 & PASS \\
+\texttt{INV-5} & $E{-}1$ grace \& TCP \texttt{BADCOOKIE} bypass & 7873 \S5.2--5.3 & 10/10 & PASS \\
+\texttt{INV-6} & Atomic pre-commit bailiwick filter & 2181 / 5452 & 21/21 & PASS \\
+\texttt{INV-7} & Post-auth \texttt{TC=1} truncation ordering & 1035 / 7766 & 37/37 & PASS \\
+\texttt{INV-8} & RRL prefix isolation \& host-NIC safety & 7873 \S5.4 & 24/24 & PASS \\
+\midrule
+\multicolumn{3}{l}{\textbf{Total Property Trials Verified}} & \textbf{281/281} & \textbf{8/8 PASS} \\
+\bottomrule
+\end{tabular}
+}
+\label{tab:invariants}
+\end{center}
+\end{table}
+
+\section{Implementation and Experimental Setup}
+We implemented DNS-Cookie-Race-Shield in Python~3.14.4 using zero-dependency standard-library networking (\texttt{selectors.DefaultSelector}, \texttt{socket}, \texttt{struct}, \texttt{hmac}, \texttt{secrets}) paired with C-backed OpenSSL \texttt{HMAC-SHA256} bindings via the \texttt{cryptography} library. All experiments executed on a 16-core Intel Core Ultra 9 285H running Linux \texttt{7.0.0-44-generic}.
+
+\subsection{Host Isolation and Dual-Stack Daemons}
+To ensure zero interference with host networking, an endpoint guard (\texttt{assert\_isolated\_endpoint}) enforces that all \texttt{AF\_INET} sockets bind strictly to \texttt{127.0.0.1} ephemeral ports and all \texttt{AF\_UNIX} sockets reside inside the system temporary directory, leaving the host's external NIC (\texttt{wlo1}) and \texttt{/etc/resolv.conf} untouched. The dual-stack authoritative daemon serves concurrent datagram (\texttt{UDP} / \texttt{AF\_UNIX SOCK\_DGRAM}) and \texttt{!H}-framed stream (\texttt{TCP} / \texttt{AF\_UNIX SOCK\_STREAM}) sockets, optionally fronted by a case-stripping forwarder daemon.
+
+\subsection{Python GIL vs. OpenSSL C Execution}
+Because Python's Global Interpreter Lock (GIL) serializes pure-Python bytecode execution across threads, pure-Python \texttt{SipHash-2-4} incurs loop and bitwise-masking overhead compared to C-backed OpenSSL \texttt{HMAC-SHA256}. Conversely, multi-thread resolver scaling depends heavily on whether pending-state dictionaries share a single \texttt{RLock} or are sharded per worker, a trade-off we measure explicitly in Section~VII-F.
 
 \section{Empirical Evaluation}
-Benchmarks ran on a 16-core Intel Core Ultra 9 285H (Linux \texttt{7.0.0-44-generic}, Python 3.14.4, OpenSSL C). Live races bound strictly to private \texttt{127.0.0.1} ephemeral UDP sockets, leaving \texttt{wlo1} and \texttt{/etc/resolv.conf} untouched.
 
-\begin{table}[htbp]
-\caption{RFC 1035 Codec \& RFC 7873 Cookie Microbenchmarks (5,000 Iterations)}
+\subsection{Wire Codec and Cookie PRF Microbenchmarks}
+Table~\ref{tab:codec} and Table~\ref{tab:dispersion} report single-run (5,000 iterations) and 20-trial quantile dispersion ($20 \times 250 = 5,000$ operations with Student-$t$ 95\% confidence intervals) microbenchmarks.
+
+\begin{table}[t]
+\caption{Wire Codec \& Cookie PRF Single-Run Microbenchmarks (5,000 Ops)}
 \begin{center}
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{lccc}
 \toprule
 \textbf{Operation} & \textbf{Mean ($\mu$s)} & \textbf{P99 ($\mu$s)} & \textbf{Throughput (ops/s)} \\
 \midrule
-\texttt{DnsWireCodec.encode} (OPT+COOKIE) & 19.99 & 27.10 & 49,221.5 \\
-\texttt{DnsWireCodec.decode} (OPT+COOKIE) & 19.47 & 25.93 & 50,975.0 \\
+Wire Encode (OPT+COOKIE) & 19.99 & 27.10 & 49,221.5 \\
+Wire Decode (OPT+COOKIE) & 19.47 & 25.93 & 50,975.0 \\
 \texttt{SipHash-2-4} (24 B, Python) & 16.41 & 19.03 & 60,428.0 \\
-Cookie \texttt{SipHash-2-4} Sign / Verify & 16.80 / 18.18 & 21.70 / 24.29 & 59,110.3 / 54,616.4 \\
-Cookie \texttt{HMAC-SHA256} Sign / Verify & 4.38 / 4.69 & 4.93 / 5.32 & 221,763.1 / 207,706.9 \\
+Cookie \texttt{SipHash-2-4} Sign (16 B) & 16.80 & 21.70 & 59,110.3 \\
+Cookie \texttt{SipHash-2-4} Verify (16 B) & 18.18 & 24.29 & 54,616.4 \\
+Cookie \texttt{HMAC-SHA256} Sign (24 B) & 4.38 & 4.93 & 221,763.1 \\
+Cookie \texttt{HMAC-SHA256} Verify (24 B) & 4.69 & 5.32 & 207,706.9 \\
 \bottomrule
 \end{tabular}
 }
@@ -58,13 +400,41 @@ Cookie \texttt{HMAC-SHA256} Sign / Verify & 4.38 / 4.69 & 4.93 / 5.32 & 221,763.
 \end{center}
 \end{table}
 
-\begin{table}[htbp]
-\caption{Kaminsky Race (200x128 Spoofs) \& Exact-Tuple Oracle Leak (100x32)}
+\begin{table}[t]
+\caption{20-Trial Quantile Dispersion \& 95\% Student-$t$ CI ($20 \times 250 = 5,000$ Ops)}
+\begin{center}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Operation} & \textbf{Mean [95\% CI] ($\mu$s)} & \textbf{CV} & \textbf{P50 / IQR} & \textbf{P99 ($\mu$s)} & \textbf{ops/s} \\
+\midrule
+Wire Encode & 6.51 [6.42, 6.60] & 0.031 & 6.29 / 0.24 & 10.34 & 153,608.8 \\
+Wire Decode & 10.15 [10.08, 10.22] & 0.014 & 9.88 / 0.28 & 17.55 & 98,530.8 \\
+\texttt{SipHash-2-4} Sign & 16.71 [16.64, 16.78] & 0.009 & 16.35 / 0.48 & 25.88 & 59,841.9 \\
+\texttt{SipHash-2-4} Verify & 17.44 [17.34, 17.53] & 0.011 & 17.04 / 0.49 & 29.33 & 57,346.8 \\
+\texttt{HMAC-SHA256} Sign & 4.41 [4.37, 4.44] & 0.017 & 4.31 / 0.16 & 5.24 & 226,927.9 \\
+\texttt{HMAC-SHA256} Verify & 4.93 [4.90, 4.97] & 0.016 & 4.84 / 0.16 & 5.59 & 202,667.8 \\
+Full Resolver Validate & 28.62 [28.31, 28.92] & 0.023 & 28.13 / 1.55 & 42.20 & 34,942.5 \\
+RateGuard Evaluate & 8.14 [8.06, 8.22] & 0.022 & 7.94 / 0.29 & 13.00 & 122,835.6 \\
+\bottomrule
+\end{tabular}
+}
+\label{tab:dispersion}
+\end{center}
+\end{table}
+
+\textbf{Root-Cause Analysis:} C-backed OpenSSL \texttt{HMAC-SHA256} signs and verifies cookies 3.8$\times$ faster than pure-Python \texttt{SipHash-2-4} (4.38--4.69~$\mu$s vs.\ 16.80--18.18~$\mu$s in Table~\ref{tab:codec}) because OpenSSL executes SHA-256 compression in native C/assembly instructions without Python bytecode loop overhead. Conversely, \texttt{SipHash-2-4} produces an 8-byte shorter Server Cookie (16~B vs.\ 24~B), matching RFC~7873 Appendix~B.1. Across all eight primitives in Table~\ref{tab:dispersion}, trial-to-trial coefficients of variation (CV) remain below 3.1\%, with OpenSSL \texttt{HMAC-SHA256} verification exhibiting the tightest tail ratio (\texttt{P99/P50 = 1.16x}) and full 6-gate resolver validation sustaining 34,942.5~ops/s (28.62~$\mu$s mean).
+
+\subsection{Kaminsky Fast-Race and Exact-Tuple Oracle Leaks}
+Table~\ref{tab:races} evaluates all four defense profiles across 200 Kaminsky race trials (128 spoofs/trial, 25,600 total forged packets) and 100 exact \texttt{(TXID, port)} oracle-leak trials (32 spoofs/trial).
+
+\begin{table}[t]
+\caption{Kaminsky Race (200$\times$128 Spoofs) \& Oracle Leak (100$\times$32)}
 \begin{center}
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{lcccc}
 \toprule
-\textbf{Defense Profile} & \textbf{Race Poison} & \textbf{Resolved / Rec.} & \textbf{Val. Mean / P99 ($\mu$s)} & \textbf{Oracle-Leak Poison} \\
+\textbf{Defense Profile} & \textbf{Race Poison} & \textbf{Resolved / Rec.} & \textbf{Val. Mean / P99 ($\mu$s)} & \textbf{Oracle Poison} \\
 \midrule
 \texttt{baseline\_static} & 100.0\% (200/200) & 0 / 0 & 20.30 / 33.67 & -- \\
 \texttt{rfc5452\_entropy} & 0.5\% (1/200) & 199 / 0 & 16.95 / 30.61 & 100.0\% (100/100) \\
@@ -77,21 +447,24 @@ Cookie \texttt{HMAC-SHA256} Sign / Verify & 4.38 / 4.69 & 4.93 / 5.32 & 221,763.
 \end{center}
 \end{table}
 
-As shown in Tables~\ref{tab:codec} and~\ref{tab:races}, OpenSSL \texttt{HMAC-SHA256} signs and verifies cookies 3.8x faster than pure-Python \texttt{SipHash-2-4}, while \texttt{SipHash-2-4} produces an 8-byte shorter cookie matching RFC~7873 Appendix~B.1. Across 25,600 spoof packets, \texttt{baseline\_static} was poisoned in 200/200 trials and \texttt{rfc5452\_entropy} leaked 1/200 (0.5\%) random collision, whereas \texttt{full\_cookie\_shield} eliminated poisoning (0/200) at 19.86~$\mu$s mean validation latency. Under exact \texttt{(TXID, port)} oracle leaks, \texttt{rfc5452\_entropy} failed in 100/100 trials while \texttt{full\_cookie\_shield} achieved 0/100 poisoning. Finally, across 50 live \texttt{127.0.0.1} UDP loopback race trials (32 spoofs/trial), \texttt{baseline\_static} was poisoned in 50/50 (100.0\%) trials (34.62~$\mu$s mean), whereas \texttt{full\_cookie\_shield} achieved 0/50 (0.0\%) poisoning and 50/50 valid resolutions under both \texttt{SipHash-2-4} (34.34~$\mu$s mean) and \texttt{HMAC-SHA256} (35.85~$\mu$s mean).
+\textbf{Root-Cause Analysis:} Without port or TXID randomization, \texttt{baseline\_static} succumbed in 200/200 trials. Even with RFC~5452 enabled, \texttt{rfc5452\_entropy} suffered 1/200 (0.5\%) random collision across the 6,400 port-matched TXID guesses (\texttt{txid\_mismatch: 6,369}, \texttt{tuple\_mismatch: 19,107}). Adding \texttt{0x20} and RFC~7873 cookies eliminated poisoning (0/200) while adding only 2.91~$\mu$s mean validation latency over RFC~5452 alone (19.86~$\mu$s vs.\ 16.95~$\mu$s). Under exact \texttt{(TXID, port)} oracle leaks, \texttt{rfc5452\_entropy} collapsed completely (100/100 poisoned), whereas \texttt{full\_cookie\_shield} blocked 100\% of forged responses via \texttt{0x20} and 64-bit Client Cookies. In live isolated \texttt{127.0.0.1} UDP loopback races (50 trials, 32 spoofs/trial), \texttt{baseline\_static} suffered 50/50 (100.0\%) poisoning (34.62~$\mu$s mean, 68.87~$\mu$s P99), whereas \texttt{rfc5452\_entropy} achieved 0/50 (40.94~$\mu$s mean, 114.38~$\mu$s P99) and \texttt{full\_cookie\_shield} achieved 0/50 (0.0\%) poisoning and 50/50 valid resolutions under both \texttt{SipHash-2-4} (34.34~$\mu$s mean, 144.08~$\mu$s P99) and \texttt{HMAC-SHA256} (35.85~$\mu$s mean, 141.85~$\mu$s P99).
 
-\begin{table}[htbp]
-\caption{0x20-Stripping Forwarder Matrix (100 Trials x 32 Spoofs/Trial)}
+\subsection{0x20-Stripping Forwarders and Multi-Resolver Stress}
+Table~\ref{tab:strip} quantifies the security-versus-availability dilemma when an upstream forwarder normalizes \texttt{QNAME}s to lowercase.
+
+\begin{table}[t]
+\caption{0x20-Stripping Forwarder Matrix (100 Trials $\times$ 32 Spoofs)}
 \begin{center}
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{lcccc}
 \toprule
-\textbf{Profile / Fallback Policy} & \textbf{Oracle Leak} & \textbf{Poison Rate} & \textbf{Availability} & \textbf{Mean Val. ($\mu$s)} \\
+\textbf{Profile / Fallback Policy} & \textbf{Oracle} & \textbf{Poison Rate} & \textbf{Availability} & \textbf{Mean Val. ($\mu$s)} \\
 \midrule
 \texttt{entropy\_plus\_0x20} (\texttt{strict}) & No & 0.0\% (0/100) & 0.0\% (0/100) & 13.15 \\
-\texttt{entropy\_plus\_0x20} (\texttt{naive\_downgrade}) & No & 0.0\% (0/100) & 100.0\% (100/100) & 8.78 \\
-\texttt{entropy\_plus\_0x20} (\texttt{naive\_downgrade}) & Yes & 100.0\% (100/100) & 0.0\% (0/100) & 9.17 \\
-\texttt{full\_cookie\_shield} (\texttt{cookie\_guarded}) & No & 0.0\% (0/100) & 100.0\% (100/100) & 10.34 \\
-\texttt{full\_cookie\_shield} (\texttt{cookie\_guarded}) & Yes & 0.0\% (0/100) & 100.0\% (100/100) & 10.42 \\
+\texttt{entropy\_plus\_0x20} (\texttt{naive}) & No & 0.0\% (0/100) & 100.0\% (100/100) & 8.78 \\
+\texttt{entropy\_plus\_0x20} (\texttt{naive}) & Yes & 100.0\% (100/100) & 0.0\% (0/100) & 9.17 \\
+\texttt{full\_cookie\_shield} (\texttt{guarded}) & No & 0.0\% (0/100) & 100.0\% (100/100) & 10.34 \\
+\texttt{full\_cookie\_shield} (\texttt{guarded}) & Yes & 0.0\% (0/100) & 100.0\% (100/100) & 10.42 \\
 \bottomrule
 \end{tabular}
 }
@@ -99,22 +472,27 @@ As shown in Tables~\ref{tab:codec} and~\ref{tab:races}, OpenSSL \texttt{HMAC-SHA
 \end{center}
 \end{table}
 
-Table~\ref{tab:strip} quantifies the security-versus-availability dilemma behind \texttt{0x20}-stripping middleboxes: strict \texttt{0x20} loses all availability (0/100), while naive unauthenticated downgrade collapses to 100/100 poisoning under \texttt{(TXID, port)} oracle leaks. Cookie-guarded fallback in \texttt{full\_cookie\_shield} sustains 100/100 availability and 0/100 poisoning even when \texttt{(TXID, port)} is leaked (10.42~$\mu$s mean validation). Under 8-worker concurrent stress (200 queries, 25\% oversized \texttt{TXT} triggering \texttt{TC=1}, 16 spoofs/query with forged \texttt{TC=1}), \texttt{full\_cookie\_shield} achieved 0/200 poisoning, 100.0\% availability, 56/56 \texttt{TC=1} stream recoveries, and 2,400 forged \texttt{TC=1} packets blocked pre-TCP across both \texttt{127.0.0.1} UDP/TCP (175.9~qps \texttt{SipHash-2-4}, 168.5~qps \texttt{HMAC-SHA256}) and \texttt{AF\_UNIX} (191.8~qps \texttt{SipHash-2-4}, 166.4~qps \texttt{HMAC-SHA256}), scaling to 435.8~qps at $w=8$ on \texttt{127.0.0.1} and 418.9~qps at $w=4$ on \texttt{AF\_UNIX} across 160-query concurrency sweeps.
+\textbf{Root-Cause Analysis:} Strict \texttt{0x20} rejects every normalized reply, collapsing availability to 0/100. Naive lowercase downgrade restores availability when no attacker knows the tuple, but collapses to 100/100 poisoning under a tuple oracle leak. Cookie-guarded fallback verifies the 64-bit Client Cookie before permitting a lowercase retry, sustaining 100/100 availability and 0/100 poisoning at 10.42~$\mu$s mean validation.
 
-\begin{table}[htbp]
-\caption{DNS Amplification \& Reflection Rate Guard (400 TXT Flood + 40 Legit)}
+Under 8-worker concurrent socket stress (200 queries, 25\% oversized \texttt{TXT} triggering \texttt{TC=1}, 16 spoofs/query with forged \texttt{TC=1}), \texttt{baseline\_static} (\texttt{127.0.0.1}, transparent) suffered 200/200 (100.0\%) poisoning (657.1~qps), and \texttt{rfc5452\_entropy} resolved 100.0\% with 56/56 \texttt{TC=1} recoveries and 1,200 forged \texttt{TC=1} blocks (457.9~qps, \texttt{P50=16.07}~ms, \texttt{P99=39.76}~ms). Behind a case-stripping forwarder, \texttt{entropy\_plus\_0x20} (\texttt{strict}) dropped to 0.0\% availability, whereas \texttt{full\_cookie\_shield} (\texttt{cookie\_guarded}) achieved 0/200 poisoning, 100.0\% availability, 56/56 \texttt{TC=1} stream recoveries, and 2,400 forged \texttt{TC=1} packets blocked pre-TCP across both \texttt{127.0.0.1} UDP/TCP (175.9~qps \texttt{SipHash-2-4}, 168.5~qps \texttt{HMAC-SHA256}) and \texttt{AF\_UNIX} (191.8~qps \texttt{SipHash-2-4}, 166.4~qps \texttt{HMAC-SHA256}). Across 160-query concurrency sweeps ($w \in \{1, 4, 8, 16\}$) with \texttt{HMAC-SHA256}, aggregate throughput scaled from 244.4~qps ($w=1$, \texttt{P50=3.74}~ms) to 435.8~qps ($w=8$, \texttt{P50=16.22}~ms) and 416.3~qps ($w=16$, \texttt{P50=32.70}~ms) on \texttt{127.0.0.1} UDP/TCP, and from 259.5~qps ($w=1$, \texttt{P50=3.70}~ms) to 418.9~qps ($w=4$, \texttt{P50=8.26}~ms) and 403.1~qps ($w=8$, \texttt{P50=17.74}~ms) on \texttt{AF\_UNIX}, with 0 poisonings and 100.0\% availability at every concurrency tier.
+
+\subsection{Adaptive Escalation, Key Rotation, and Amplification RRL}
+Across a 140-query three-phase workload (40 clean $\rightarrow$ 60 attack at 64 spoofs/query $\rightarrow$ 40 cooldown), both \texttt{adaptive\_strict\_0x20\_udp} and \texttt{adaptive\_tcp\_escalate} transitioned \texttt{NORMAL} $\rightarrow$ \texttt{ELEVATED} $\rightarrow$ \texttt{NORMAL} (\texttt{esc/deesc = 1/1}) at $T_{\text{burst}} = 32$, enforced 12 strict \texttt{0x20} blocks (UDP) or upgraded 68 attack queries to TCP, sustained 0/140 poisoning and 100.0\% availability (20.50--20.54~$\mu$s mean validation), and self-healed after 10 clean replies. Across a 10-epoch dual-secret key rotation sweep (508 total queries including evicted $E{-}2$ checks), both \texttt{SipHash-2-4} (94.37~$\mu$s mean / 115.25~$\mu$s P99) and \texttt{HMAC-SHA256} (66.82~$\mu$s / 75.69~$\mu$s) resolved 508/508 (100.0\%) queries with 9/9 zero-downtime $E{-}1$ grace hits, 8/8 evicted $E{-}2$ \texttt{BADCOOKIE} recoveries, 10/10 forged rejections, and 10/10 expired rejections.
+
+\begin{table}[t]
+\caption{DNS Amplification \& Reflection Guard (400 TXT Flood + 40 Legit)}
 \begin{center}
 \resizebox{\columnwidth}{!}{%
 \begin{tabular}{llcccc}
 \toprule
 \textbf{Transport} & \textbf{Mode} & \textbf{Out (B)} & \textbf{Amp.} & \textbf{Slip / Drop} & \textbf{Legit Avail.} \\
 \midrule
-\texttt{in\_process} & \texttt{unprotected\_open} & 361,360 & 16.67x & 0 / 0 & 100.0\% (40/40) \\
-\texttt{in\_process} & \texttt{cookie\_only} & 86,800 & 4.00x & 0 / 0 & 100.0\% (40/40) \\
-\texttt{in\_process} & \texttt{cookie\_plus\_rrl} & 5,590 & 0.26x & 100 / 295 & 100.0\% (40/40) \\
-\texttt{loopback\_udp\_tcp} & \texttt{unprotected\_open} & 361,360 & 16.67x & 0 / 0 & 100.0\% (40/40) \\
-\texttt{loopback\_udp\_tcp} & \texttt{cookie\_only} & 86,800 & 4.00x & 0 / 0 & 100.0\% (40/40) \\
-\texttt{loopback\_udp\_tcp} & \texttt{cookie\_plus\_rrl} & 8,485 & 0.39x & 98 / 290 & 100.0\% (40/40) \\
+\texttt{in\_process} & \texttt{unprotected\_open} & 361,360 & 16.67$\times$ & 0 / 0 & 100.0\% (40/40) \\
+\texttt{in\_process} & \texttt{cookie\_only} & 86,800 & 4.00$\times$ & 0 / 0 & 100.0\% (40/40) \\
+\texttt{in\_process} & \texttt{cookie\_plus\_rrl} & 5,590 & 0.26$\times$ & 100 / 295 & 100.0\% (40/40) \\
+\texttt{loopback\_udp\_tcp} & \texttt{unprotected\_open} & 361,360 & 16.67$\times$ & 0 / 0 & 100.0\% (40/40) \\
+\texttt{loopback\_udp\_tcp} & \texttt{cookie\_only} & 86,800 & 4.00$\times$ & 0 / 0 & 100.0\% (40/40) \\
+\texttt{loopback\_udp\_tcp} & \texttt{cookie\_plus\_rrl} & 8,485 & 0.39$\times$ & 98 / 290 & 100.0\% (40/40) \\
 \bottomrule
 \end{tabular}
 }
@@ -122,38 +500,113 @@ Table~\ref{tab:strip} quantifies the security-versus-availability dilemma behind
 \end{center}
 \end{table}
 
-Across a 140-query three-phase Kaminsky workload (40 clean, 60 attack at 64 spoofs/query, 40 cooldown), adaptive escalation transitioned \texttt{NORMAL} $\rightarrow$ \texttt{ELEVATED} $\rightarrow$ \texttt{NORMAL} (\texttt{esc/deesc = 1/1}), enforced 12 strict \texttt{0x20} blocks in UDP mode or upgraded 68 attack queries to TCP, and sustained 0/140 poisoning with 100.0\% availability (20.50--20.54~$\mu$s mean validation). Across a 10-epoch dual-secret key rotation sweep (508 total queries including evicted $E-2$ tests), both \texttt{SipHash-2-4} (94.37~$\mu$s mean / 115.25~$\mu$s P99) and \texttt{HMAC-SHA256} (66.82~$\mu$s / 75.69~$\mu$s) achieved 508/508 (100.0\%) availability with 9/9 zero-downtime $E-1$ grace hits, 8/8 evicted $E-2$ \texttt{BADCOOKIE} recoveries, 10/10 forged rejections, and 10/10 expired rejections. As reported in Table~\ref{tab:amp} (21,680~B inbound flood with 20\% harvested cookies), pairing RFC~7873 cookies with \texttt{DnsAmplificationRateGuard} suppressed reflection amplification from 16.67x to 0.26x (\texttt{in\_process}, 14.20~$\mu$s guard eval) and 0.39x (\texttt{127.0.0.1} \texttt{loopback\_udp\_tcp}, 57.86~$\mu$s) while preserving 40/40 (100.0\%) legitimate client availability.
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\columnwidth,
+    height=4.8cm,
+    ybar=3pt,
+    bar width=12pt,
+    ylabel={Bandwidth Amplification Factor ($\times$)},
+    symbolic x coords={unprotected, cookieonly, cookierrl},
+    xtick=data,
+    xticklabels={\texttt{unprotected\_open}, \texttt{cookie\_only}, \texttt{cookie\_plus\_rrl}},
+    ymin=0, ymax=19,
+    ymajorgrids=true,
+    grid style=dashed,
+    legend style={at={(0.97,0.95)}, anchor=north east, font=\scriptsize},
+    nodes near coords,
+    every node near coord/.append style={font=\tiny},
+    font=\scriptsize
+]
+\addplot[fill=blue!55] coordinates {(unprotected,16.67) (cookieonly,4.00) (cookierrl,0.26)};
+\addplot[fill=teal!65] coordinates {(unprotected,16.67) (cookieonly,4.00) (cookierrl,0.39)};
+\legend{\texttt{in\_process}, \texttt{loopback\_udp\_tcp}}
+\end{axis}
+\end{tikzpicture}
+\caption{Reflection amplification suppression across a 400-query \texttt{TXT} flood (21,680~B inbound, 20\% harvested cookies). Dual-bucket RRL cuts amplification from 16.67$\times$ to 0.26$\times$--0.39$\times$ while preserving 40/40 legitimate clients.}
+\label{fig:amp}
+\end{figure}
 
-\begin{table}[htbp]
-\caption{20-Trial Quantile Dispersion \& 95\% Student-$t$ CI ($20 \times 250 = 5,000$ Ops)}
-\begin{center}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{lccccc}
-\toprule
-\textbf{Operation} & \textbf{Mean [95\% CI] ($\mu$s)} & \textbf{CV} & \textbf{P50 / IQR} & \textbf{P99 ($\mu$s)} & \textbf{ops/s} \\
-\midrule
-\texttt{DnsWireCodec.encode} & 6.51 [6.42, 6.60] & 0.031 & 6.29 / 0.24 & 10.34 & 153,608.8 \\
-\texttt{DnsWireCodec.decode} & 10.15 [10.08, 10.22] & 0.014 & 9.88 / 0.28 & 17.55 & 98,530.8 \\
-Cookie \texttt{SipHash-2-4} Sign & 16.71 [16.64, 16.78] & 0.009 & 16.35 / 0.48 & 25.88 & 59,841.9 \\
-Cookie \texttt{SipHash-2-4} Verify & 17.44 [17.34, 17.53] & 0.011 & 17.04 / 0.49 & 29.33 & 57,346.8 \\
-Cookie \texttt{HMAC-SHA256} Sign & 4.41 [4.37, 4.44] & 0.017 & 4.31 / 0.16 & 5.24 & 226,927.9 \\
-Cookie \texttt{HMAC-SHA256} Verify & 4.93 [4.90, 4.97] & 0.016 & 4.84 / 0.16 & 5.59 & 202,667.8 \\
-\texttt{ShieldedResolver} Validate & 28.62 [28.31, 28.92] & 0.023 & 28.13 / 1.55 & 42.20 & 34,942.5 \\
-\texttt{RateGuard.evaluate} & 8.14 [8.06, 8.22] & 0.022 & 7.94 / 0.29 & 13.00 & 122,835.6 \\
-\bottomrule
-\end{tabular}
-}
-\label{tab:dispersion}
-\end{center}
-\end{table}
+\textbf{Root-Cause Analysis (Table~\ref{tab:amp} and Fig.~\ref{fig:amp}):} Against a 21,680~B inbound \texttt{TXT} flood (20\% replayed harvested cookies, 80\% unauthenticated), \texttt{unprotected\_open} amplified outbound bytes by 16.67$\times$ (361,360~B). Enforcing cookies alone (\texttt{cookie\_only}) rejected the 80\% unauthenticated subset with compact \texttt{BADCOOKIE} replies, cutting amplification to 4.00$\times$ (86,800~B), yet still served full \texttt{TXT} payloads to the 20\% harvested-cookie replays. Pairing cookies with dual-bucket RRL (\texttt{cookie\_plus\_rrl}) throttled those replays via per-tuple RRL and \texttt{SLIP\_TC} / silent drops, suppressing amplification by 98.45\% to 0.26$\times$ (\texttt{in\_process}, 14.20~$\mu$s guard eval) and by 97.65\% to 0.39$\times$ (\texttt{127.0.0.1} \texttt{loopback\_udp\_tcp}, 57.86~$\mu$s) while preserving 40/40 (100.0\%) legitimate client availability on the same \texttt{/24} prefix.
 
-Table~\ref{tab:dispersion} confirms sub-3.1\% trial-to-trial CV across all eight primitives, with OpenSSL \texttt{HMAC-SHA256} verification achieving a 1.16x \texttt{P99/P50} tail ratio and full resolver validation sustaining 34,942.5~ops/s. Under constrained NAT ephemeral port pools ($P \in \{4, 16, 64\}$, $q \in \{16, 32, 64\}$ concurrent pending queries, $S=512$ spoofs/trial across 200 trials), \texttt{rfc5452\_entropy} ($H_{\text{eff}} = 16 + \log_2 P$ bits) suffered empirical poisoning closely matching $P_{\text{coll}} = 1 - (1 - q / 2^{H_{\text{eff}}})^S$: 5/200 (2.50\%, theo. 3.08\%) at $P=4, q=16$; 11/200 (5.50\%, theo. 6.06\%) at $P=4, q=32$; 1/200 (0.50\%, theo. 0.78\%) at $P=16, q=16$; 2/200 (1.00\%, theo. 3.08\%) at $P=16, q=64$; and 1/200 (0.50\%, theo. 0.78\%) at $P=64, q=64$. Both \texttt{entropy\_plus\_0x20} ($H_{\text{eff}} = 35\text{--}39$ bits) and \texttt{full\_cookie\_shield} ($H_{\text{eff}} = 99\text{--}103$ bits) achieved 0/200 (0.00\%) poisoning across every regime. Under shared-instance \texttt{RLock} contention (1,200 queries, 4 spoofs/query), \texttt{full\_cookie\_shield} preserved 1,200/1,200 resolutions, 0 poisonings, and 4,800/4,800 spoof rejections across $w \in \{1, 2, 4, 8, 16\}$, while single-lock serialization shifted throughput from 2,945.6~qps (\texttt{P50=288.33}~$\mu$s, \texttt{P99=687.21}~$\mu$s) at $w=1$ to 486.1--499.7~qps (\texttt{P50=16.42--30.80}~ms) at $w=8\text{--}16$.
+\subsection{NAT-Constrained Birthday Collision Scaling}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\columnwidth,
+    height=5.2cm,
+    ybar=2pt,
+    bar width=7pt,
+    ylabel={Poisoning / Collision Rate (\%)},
+    symbolic x coords={P4q16, P4q32, P16q16, P16q64, P64q64},
+    xtick=data,
+    xticklabels={{(4,16)}, {(4,32)}, {(16,16)}, {(16,64)}, {(64,64)}},
+    xlabel={NAT Port Pool $P$ and Concurrent Queries $q$},
+    ymin=0, ymax=7.2,
+    legend style={at={(0.5,1.03)}, anchor=south, legend columns=2, font=\scriptsize},
+    ymajorgrids=true,
+    grid style=dashed,
+    font=\scriptsize
+]
+\addplot[fill=blue!45] coordinates {(P4q16,3.08) (P4q32,6.06) (P16q16,0.78) (P16q64,3.08) (P64q64,0.78)};
+\addplot[fill=red!65] coordinates {(P4q16,2.50) (P4q32,5.50) (P16q16,0.50) (P16q64,1.00) (P64q64,0.50)};
+\addplot[fill=teal!65] coordinates {(P4q16,0.00) (P4q32,0.00) (P16q16,0.00) (P16q64,0.00) (P64q64,0.00)};
+\addplot[fill=black!75] coordinates {(P4q16,0.00) (P4q32,0.00) (P16q16,0.00) (P16q64,0.00) (P64q64,0.00)};
+\legend{Theoretical RFC 5452, Empirical RFC 5452, Empirical 0x20, Empirical Cookie Shield}
+\end{axis}
+\end{tikzpicture}
+\caption{Birthday collision scaling under NAT-constrained port pools ($S=512$ spoofs/trial, 200 trials). Empirical \texttt{rfc5452\_entropy} closely tracks Eq.~\eqref{eq:collision}, whereas \texttt{0x20} and \texttt{full\_cookie\_shield} maintain 0.00\% poisoning.}
+\label{fig:birthday}
+\end{figure}
 
-\section{Formal 8-Invariant Security Proof Audit}
-\texttt{DnsSecurityProofAuditor} verified 8/8 formal invariants across 281 deterministic property trials (\texttt{INV-1}: RFC~1035 cyclic pointer and truncation bounds, 45/45; \texttt{INV-2}: RFC~5452 5-tuple binding, 50/50; \texttt{INV-3}: \texttt{0x20} strict and cookie-guarded fallback, 48/48; \texttt{INV-4}: RFC~7873 constant-time tag and client-IP binding, 46/46; \texttt{INV-5}: $E-1$ rotation grace and TCP \texttt{BADCOOKIE} bypass, 10/10; \texttt{INV-6}: atomic pre-commit bailiwick sanitization, 21/21; \texttt{INV-7}: post-auth \texttt{TC=1} ordering, 37/37; \texttt{INV-8}: RRL prefix isolation and host-NIC safety, 24/24). Notably, \texttt{INV-6} caught and eliminated a partial-commit bug where an in-bailiwick Answer could be cached before rogue Additional glue rejected the packet.
+Figure~\ref{fig:birthday} compares theoretical collision probabilities from Eq.~\eqref{eq:collision} against 200-trial empirical races ($S=512$ spoofs/trial). Under constrained pools, \texttt{rfc5452\_entropy} ($H_{\text{eff}} = 16 + \log_2 P$~bits) suffered 5/200 (2.50\%, theo.\ 3.08\%) at $P=4, q=16$; 11/200 (5.50\%, theo.\ 6.06\%) at $P=4, q=32$; 1/200 (0.50\%, theo.\ 0.78\%) at $P=16, q=16$; 2/200 (1.00\%, theo.\ 3.08\%) at $P=16, q=64$; and 1/200 (0.50\%, theo.\ 0.78\%) at $P=64, q=64$. Both \texttt{entropy\_plus\_0x20} ($H_{\text{eff}} = 35$--$39$~bits) and \texttt{full\_cookie\_shield} ($H_{\text{eff}} = 99$--$103$~bits) sustained 0/200 (0.00\%) poisoning across all five regimes.
+
+\subsection{Shared-Lock Thread Contention Scaling}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\columnwidth,
+    height=4.8cm,
+    xlabel={Worker Threads ($w$)},
+    ylabel={Aggregate Throughput (qps)},
+    xtick={1,2,4,8,16},
+    ymin=0, ymax=3300,
+    ymajorgrids=true,
+    grid style=dashed,
+    legend style={at={(0.97,0.95)}, anchor=north east, font=\scriptsize},
+    nodes near coords,
+    every node near coord/.append style={font=\tiny, anchor=south},
+    font=\scriptsize
+]
+\addplot[color=blue, mark=square*, thick] coordinates {(1,2945.6) (2,1638.3) (4,1135.1) (8,486.1) (16,499.7)};
+\legend{Shared RLock In-Process (1,200 Queries)}
+\end{axis}
+\end{tikzpicture}
+\caption{Throughput degradation under shared-instance \texttt{RLock} and Python GIL contention across $w \in \{1..16\}$ threads (\texttt{full\_cookie\_shield} + \texttt{HMAC-SHA256}, 4 spoofs/query). Safety remained absolute (0 poisonings, 4,800/4,800 spoofs rejected).}
+\label{fig:scaling}
+\end{figure}
+
+Figure~\ref{fig:scaling} quantifies shared-lock in-process contention across 1,200 queries (4 spoofs/query, \texttt{full\_cookie\_shield} + \texttt{HMAC-SHA256}). Safety remained absolute across all worker counts: 1,200/1,200 resolutions, 0 poisonings, and 4,800/4,800 spoof rejections. However, single-lock serialization plus Python GIL contention degraded in-process throughput from 2,945.6~qps (\texttt{P50=288.33}~$\mu$s, \texttt{P99=687.21}~$\mu$s, 2.38$\times$ tail) at $w=1$ to 1,638.3~qps ($w=2$), 1,135.1~qps ($w=4$, \texttt{P99/P50=30.20x}), 486.1~qps ($w=8$, \texttt{P50=16.42}~ms), and 499.7~qps ($w=16$, \texttt{P50=30.80}~ms, \texttt{P99=42.99}~ms). By contrast, socket-bound workers overlapped network I/O wait times, scaling from 244.4~qps ($w=1$) to 435.8~qps ($w=8$) on \texttt{127.0.0.1}. This empirically confirms that high-throughput multi-worker resolvers must shard pending-query tables per worker rather than sharing a single locked dictionary.
+
+\section{Discussion, Deployment, and Threats to Validity}
+
+\subsection{Real-World Deployment Considerations}
+Integrating DNS-Cookie-Race-Shield into production resolvers (such as BIND, Unbound, or Knot Resolver) requires minimal protocol changes because RFC~7873 Option~10 and \texttt{BADCOOKIE} (\texttt{RCODE 23}) are already standardized. Two operational lessons emerge from our evaluation:
+\begin{enumerate}
+    \item \textbf{PRF Backend Selection:} Operators should prefer C/assembly-backed \texttt{HMAC-SHA256} (4.41--4.93~$\mu$s) or native C \texttt{SipHash-2-4} over interpreted implementations, while maintaining dual-secret $E{-}1$ rotation windows to eliminate rollover outages.
+    \item \textbf{Middlebox Compatibility:} Cookie-guarded \texttt{0x20} fallback resolves the long-standing deployment blocker of case-normalizing forwarders without sacrificing resistance to \texttt{(TXID, port)} oracle leaks, provided adaptive escalation re-enables strict \texttt{0x20} or TCP when mismatch bursts occur.
+    \item \textbf{State Sharding:} Production multi-core resolvers should shard pending-query tables and per-prefix RRL buckets by thread/core ID (e.g., via \texttt{SO\_REUSEPORT}) to avoid the \texttt{RLock} contention observed at $w \ge 4$ in Fig.~\ref{fig:scaling}.
+\end{enumerate}
+
+\subsection{Limitations and Threats to Validity}
+First, our evaluation executes in isolated \texttt{127.0.0.1} and \texttt{AF\_UNIX} environments rather than across wide-area Internet paths; while loopback races exercise real kernel UDP/TCP sockets, WAN jitter and packet loss are not modeled. Second, RFC~7873 cookies authenticate hop-by-hop between a recursive resolver and an authoritative server; they do not replace DNSSEC for end-to-end data origin authentication if an authoritative server itself is compromised or an on-path adversary intercepts cleartext UDP. Third, our multi-thread contention benchmark intentionally models a shared \texttt{RLock} bottleneck in Python; production C/Rust resolvers using per-thread sharded hash tables will avoid GIL serialization. Finally, automated verification of \texttt{INV-1..INV-8} provides high-confidence property coverage across 281 adversarial cases, not a machine-checked formal proof over all possible inputs.
 
 \section{Conclusion}
-Combining RFC~5452 entropy, \texttt{0x20} mixed-case validation, atomic RFC~2181 bailiwick filtering, RFC~7873 DNS Cookies with dual-secret epoch rotation, adaptive race escalation, and separated-bucket reflection RRL closes blind NAT-constrained Kaminsky collisions (5.50\% to 0.00\%), exact-tuple oracle leaks (100.0\% to 0.0\%), and spoofed \texttt{TXT} reflection amplification (16.67x to 0.26x--0.39x), backed by 8/8 verified invariants across 281 property trials.
+We presented DNS-Cookie-Race-Shield, a layered defense architecture uniting RFC~5452 tuple binding, \texttt{0x20} mixed-case validation, RFC~7873 cryptographic DNS Cookies with dual-secret epoch rotation, atomic RFC~2181 bailiwick sanitization, adaptive race escalation, and separated-bucket reflection RRL. Empirical evaluation demonstrates that the composed pipeline eliminates blind NAT-constrained Kaminsky collisions (5.50\% down to 0.00\%), exact-tuple oracle leaks (100.0\% down to 0.0\%), and \texttt{0x20}-stripping availability collapses (0.0\% up to 100.0\% with 0.0\% poisoning), while suppressing spoofed \texttt{TXT} reflection amplification from 16.67$\times$ to 0.26$\times$--0.39$\times$. Backed by 281/281 passing property checks across 8 invariants and 28.62~$\mu$s mean full-pipeline validation latency, the architecture offers a practical, standards-aligned blueprint for hardening UDP DNS infrastructure.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}

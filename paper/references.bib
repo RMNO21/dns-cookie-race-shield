@@ -1,43 +1,58 @@
-@article{mockapetris1987dns,
+@misc{mockapetris1987dns,
   title={Domain Names - Implementation and Specification},
   author={Mockapetris, Paul},
-  journal={RFC 1035},
+  howpublished={IETF RFC 1035},
   year={1987}
 }
 
-@article{elz1997clarifications,
+@misc{elz1997clarifications,
   title={Clarifications to the DNS Specification},
   author={Elz, Robert and Bush, Randy},
-  journal={RFC 2181},
+  howpublished={IETF RFC 2181},
   year={1997}
 }
 
-@article{hubert2009measures,
-  title={Measures for Making DNS More Resilient against Forged Answers},
-  author={Hubert, Axel and van Mook, Remco},
-  journal={RFC 5452},
-  year={2009}
+@misc{krawczyk1997hmac,
+  title={HMAC: Keyed-Hashing for Message Authentication},
+  author={Krawczyk, Hugo and Bellare, Mihir and Canetti, Ran},
+  howpublished={IETF RFC 2104},
+  year={1997}
 }
 
-@article{damas2013edns0,
-  title={Extension Mechanisms for DNS (EDNS(0))},
-  author={Damas, Joao and Graff, Michael and Vixie, Paul},
-  journal={RFC 6891},
-  year={2013}
+@misc{arends2005dnssec_intro,
+  title={DNS Security Introduction and Requirements},
+  author={Arends, Roy and Austein, Rob and Larson, Matt and Massey, Dan and Rose, Scott},
+  howpublished={IETF RFC 4033},
+  year={2005}
 }
 
-@article{eastlake2016dnscookies,
-  title={Domain Name System (DNS) Cookies},
-  author={Eastlake, Donald and Andrews, Mark},
-  journal={RFC 7873},
-  year={2016}
+@misc{arends2005dnssec_rr,
+  title={Resource Records for the DNS Security Extensions},
+  author={Arends, Roy and Austein, Rob and Larson, Matt and Massey, Dan and Rose, Scott},
+  howpublished={IETF RFC 4034},
+  year={2005}
 }
 
-@article{dickinson2016dnstcp,
-  title={DNS Transport over TCP - Implementation Requirements},
-  author={Dickinson, John and Dickinson, Sara and Bellis, Ray and Mankin, Allison and Wessels, Duane},
-  journal={RFC 7766},
-  year={2016}
+@misc{arends2005dnssec_proto,
+  title={Protocol Modifications for the DNS Security Extensions},
+  author={Arends, Roy and Austein, Rob and Larson, Matt and Massey, Dan and Rose, Scott},
+  howpublished={IETF RFC 4035},
+  year={2005}
+}
+
+@inproceedings{kaminsky2008blackops,
+  title={Black Ops 2008: It's the End of the Cache as We Know It},
+  author={Kaminsky, Dan},
+  booktitle={Black Hat USA},
+  year={2008}
+}
+
+@inproceedings{dagon2008dns0x20,
+  title={Increased DNS Forgery Resistance Through 0x20-Bit Encoding: Security via Leet Queries},
+  author={Dagon, David and Antonakakis, Manos and Vixie, Paul and Jinmei, Tatuya and Lee, Wenke},
+  booktitle={Proceedings of the ACM Conference on Computer and Communications Security (CCS)},
+  pages={211--222},
+  year={2008}
 }
 
 @misc{vixie2008dns0x20,
@@ -45,6 +60,13 @@
   author={Vixie, Paul and Dagon, David},
   howpublished={IETF Internet-Draft draft-vixie-dnsext-dns0x20-00},
   year={2008}
+}
+
+@misc{hubert2009measures,
+  title={Measures for Making DNS More Resilient against Forged Answers},
+  author={Hubert, Axel and van Mook, Remco},
+  howpublished={IETF RFC 5452},
+  year={2009}
 }
 
 @inproceedings{aumasson2012siphash,
@@ -55,9 +77,211 @@
   year={2012}
 }
 
-@inproceedings{kaminsky2008blackops,
-  title={Black Ops 2008: It's the End of the Cache as We Know It},
-  author={Kaminsky, Dan},
-  booktitle={Black Hat USA},
-  year={2008}
+@techreport{vixie2012rrl,
+  title={DNS Response Rate Limiting (DNS RRL)},
+  author={Vixie, Paul and Schryver, Vernon},
+  institution={Internet Systems Consortium (ISC)},
+  number={ISC-TN-2012-1},
+  year={2012}
+}
+
+@inproceedings{jiang2012ghost,
+  title={Ghost Domain Names: Revoked Yet Still Resolvable},
+  author={Jiang, Jian and Liang, Jinjun and Li, Kang and Li, Jun and Duan, Haixin and Wu, Jianping},
+  booktitle={Proceedings of the Network and Distributed System Security Symposium (NDSS)},
+  year={2012}
+}
+
+@misc{damas2013edns0,
+  title={Extension Mechanisms for DNS (EDNS(0))},
+  author={Damas, Joao and Graff, Michael and Vixie, Paul},
+  howpublished={IETF RFC 6891},
+  year={2013}
+}
+
+@inproceedings{herzberg2013fragmentation,
+  title={Fragmentation Considered Poisonous, or: One-domain-to-rule-them-all.org},
+  author={Herzberg, Amir and Shulman, Haya},
+  booktitle={IEEE Conference on Communications and Network Security (CNS)},
+  pages={224--232},
+  year={2013}
+}
+
+@inproceedings{rossow2014amplification,
+  title={Amplification Hell: Revisiting Network Protocols for DDoS Abuse},
+  author={Rossow, Christian},
+  booktitle={Proceedings of the Network and Distributed System Security Symposium (NDSS)},
+  year={2014}
+}
+
+@misc{eastlake2016dnscookies,
+  title={Domain Name System (DNS) Cookies},
+  author={Eastlake, Donald and Andrews, Mark},
+  howpublished={IETF RFC 7873},
+  year={2016}
+}
+
+@misc{dickinson2016dnstcp,
+  title={DNS Transport over TCP - Implementation Requirements},
+  author={Dickinson, John and Dickinson, Sara and Bellis, Ray and Mankin, Allison and Wessels, Duane},
+  howpublished={IETF RFC 7766},
+  year={2016}
+}
+
+@misc{hu2016dot,
+  title={Specification for DNS over Transport Layer Security (TLS)},
+  author={Hu, Zi and Zhu, Liang and Heidemann, John and Mankin, Allison and Wessels, Duane and Hoffman, Paul},
+  howpublished={IETF RFC 7858},
+  year={2016}
+}
+
+@misc{bortzmeyer2016nxdomain,
+  title={NXDOMAIN: There Really Is Nothing Underneath},
+  author={Bortzmeyer, Stephane and Huque, Shumon},
+  howpublished={IETF RFC 8020},
+  year={2016}
+}
+
+@inproceedings{chung2017dnssec,
+  title={A Longitudinal, End-to-End View of the DNSSEC Ecosystem},
+  author={Chung, Taejoong and van Rijswijk-Deij, Roland and Chandrasekaran, Balakrishnan and Choffnes, David and Levin, Dave and Maggs, Bruce M. and Mislove, Alan and Wilson, Christo},
+  booktitle={26th USENIX Security Symposium (USENIX Security 17)},
+  pages={1307--1322},
+  year={2017}
+}
+
+@misc{fujiwara2017aggressive,
+  title={Aggressive Use of DNSSEC-Validated Cache},
+  author={Fujiwara, Kazunori and Kato, Akira and Kumari, Warren},
+  howpublished={IETF RFC 8198},
+  year={2017}
+}
+
+@misc{hoffman2018doh,
+  title={DNS Queries over HTTPS (DoH)},
+  author={Hoffman, Paul and McManus, Patrick},
+  howpublished={IETF RFC 8484},
+  year={2018}
+}
+
+@inproceedings{bottger2019doh,
+  title={An Empirical Study of the Cost of DNS-over-HTTPS},
+  author={B{\"o}ttger, Timm and Cuadrado, F{\'e}lix and Antichi, Gianni and Fernandes, Eder Le{\~a}o and Tyson, Gareth and Castro, Ignacio and Uhlig, Steve},
+  booktitle={Proceedings of the Internet Measurement Conference (IMC)},
+  pages={15--21},
+  year={2019}
+}
+
+@inproceedings{hounsel2020web,
+  title={Comparing the Effects of DNS, DoT, and DoH on Web Performance},
+  author={Hounsel, Austin and Borgolte, Kevin and Schmitt, Paul and Holland, Jordan and Feamster, Nick},
+  booktitle={Proceedings of The Web Conference (WWW)},
+  pages={562--572},
+  year={2020}
+}
+
+@inproceedings{man2020saddns,
+  title={DNS Cache Poisoning Attack Reloaded: Revolutions with Side Channels},
+  author={Man, Keyu and Qian, Zhiyun and Wang, Zhongjie and Zheng, Xiaofeng and Huang, Youjun and Duan, Haixin},
+  booktitle={Proceedings of the ACM SIGSAC Conference on Computer and Communications Security (CCS)},
+  pages={1337--1350},
+  year={2020}
+}
+
+@inproceedings{afek2020nxnsattack,
+  title={NXNSAttack: Recursive DNS Inefficiencies and Vulnerabilities},
+  author={Afek, Yehuda and Bremler-Barr, Anat and Shafir, Lior},
+  booktitle={29th USENIX Security Symposium (USENIX Security 20)},
+  pages={631--648},
+  year={2020}
+}
+
+@inproceedings{zheng2020forwarders,
+  title={Poison Over Troubled Forwarders: A Cache Poisoning Attack Targeting DNS Forwarding Devices},
+  author={Zheng, Xiaofeng and Lu, Chaoyi and Peng, Jian and Yang, Qiushi and Zhou, Dongjie and Liu, Baojun and Man, Keyu and Hao, Shuang and Duan, Haixin and Qian, Zhiyun},
+  booktitle={29th USENIX Security Symposium (USENIX Security 20)},
+  pages={577--593},
+  year={2020}
+}
+
+@misc{kumari2020ede,
+  title={Extended DNS Errors},
+  author={Kumari, Warren and Hunt, Evan and Arends, Roy and Hardaker, Wes and Lawrence, David},
+  howpublished={IETF RFC 8914},
+  year={2020}
+}
+
+@misc{sury2021cookies,
+  title={Interoperable Domain Name System (DNS) Server Cookies},
+  author={Sur{\'y}, Ond{\v{r}}ej and Toorop, Willem and Eastlake, Donald and Andrews, Mark},
+  howpublished={IETF RFC 9018},
+  year={2021}
+}
+
+@inproceedings{davis2021cookiejar,
+  title={A Peek Into the DNS Cookie Jar: An Analysis of DNS Cookie Use},
+  author={Davis, Jacob and Deccio, Casey},
+  booktitle={International Conference on Passive and Active Network Measurement (PAM)},
+  pages={56--71},
+  year={2021}
+}
+
+@inproceedings{man2021resurrections,
+  title={DNS Cache Poisoning Attack: Resurrections with Side Channels},
+  author={Man, Keyu and Zhou, Xin'an and Qian, Zhiyun},
+  booktitle={Proceedings of the ACM SIGSAC Conference on Computer and Communications Security (CCS)},
+  pages={3400--3414},
+  year={2021}
+}
+
+@inproceedings{moura2021tsuname,
+  title={tsuNAME: Exploiting Misconfiguration and Vulnerability to DDoS DNS},
+  author={Moura, Giovane C. M. and Castro, Sebastian and Heidemann, John and Hardaker, Wes},
+  booktitle={Proceedings of the ACM Internet Measurement Conference (IMC)},
+  pages={398--418},
+  year={2021}
+}
+
+@misc{huitema2022doq,
+  title={DNS over Dedicated QUIC Connections},
+  author={Huitema, Christian and Dickinson, Sara and Mankin, Allison},
+  howpublished={IETF RFC 9250},
+  year={2022}
+}
+
+@inproceedings{li2023maginot,
+  title={The Maginot Line: Attacking the Boundary of DNS Caching Protection},
+  author={Li, Xiang and Lu, Chaoyi and Liu, Baojun and Zhang, Qifan and Li, Zhou and Duan, Haixin and Li, Qi},
+  booktitle={32nd USENIX Security Symposium (USENIX Security 23)},
+  pages={3229--3246},
+  year={2023}
+}
+
+@inproceedings{li2023phoenix,
+  title={Ghost Domain Reloaded: Vulnerable Links in Domain Name Delegation and Revocation},
+  author={Li, Xiang and Liu, Baojun and Zheng, Xiaofeng and Duan, Haixin and Li, Qi and Huang, Youjun},
+  booktitle={Proceedings of the Network and Distributed System Security Symposium (NDSS)},
+  year={2023}
+}
+
+@inproceedings{li2024dnsbomb,
+  title={DNSBomb: A New Practical-and-Powerful Pulsing DoS Attack Exploiting DNS Queries-and-Responses},
+  author={Li, Xiang and Wu, Dashuai and Duan, Haixin and Li, Qi},
+  booktitle={IEEE Symposium on Security and Privacy (SP)},
+  year={2024}
+}
+
+@inproceedings{heftrig2024keytrap,
+  title={The Harder You Try, The Harder You Fail: The KeyTrap Denial-of-Service Algorithmic Complexity Attacks on DNSSEC},
+  author={Heftrig, Elias and Schulmann, Haya and Vogel, Niklas and Waidner, Michael},
+  booktitle={Proceedings of the ACM SIGSAC Conference on Computer and Communications Security (CCS)},
+  pages={497--510},
+  year={2024}
+}
+
+@misc{hoffman2024terminology,
+  title={DNS Terminology},
+  author={Hoffman, Paul and Fujiwara, Kazunori},
+  howpublished={IETF RFC 9499},
+  year={2024}
 }
