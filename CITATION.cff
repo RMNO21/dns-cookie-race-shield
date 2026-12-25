@@ -7,6 +7,7 @@ authors:
     alias: RMNO21
     email: tondroraman83@gmail.com
 version: 1.0.0
+doi: "10.5281/zenodo.25630160"
 date-released: 2026-12-17
 license: Apache-2.0
 repository-code: "https://github.com/RMNO21/dns-cookie-race-shield"
