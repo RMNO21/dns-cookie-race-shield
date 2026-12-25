@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mitigating Kaminsky-Style Fast-Race DNS Cache Poisoning with RFC 5452 Entropy, 0x20 Case Binding, and RFC 7873 Cryptographic Cookies</title>
+  <meta name="description" content="Off-path recursive DNS resolvers remain vulnerable to Kaminsky-style cache poisoning whenever predictable transaction identifiers (TXIDs), constrained UDP source ports, or side-channel tuple leaks allow forged authoritative answers to win the resolution race. While RFC 5452 source-port randomization">
+  <meta name="citation_title" content="Mitigating Kaminsky-Style Fast-Race DNS Cache Poisoning with RFC 5452 Entropy, 0x20 Case Binding, and RFC 7873 Cryptographic Cookies">
+  <meta name="citation_author" content="Tondro, Raman">
+  <meta name="citation_publication_date" content="2026/12/17">
+  <meta name="citation_pdf_url" content="https://raw.githubusercontent.com/RMNO21/dns-cookie-race-shield/main/paper/paper.pdf">
+  <meta name="citation_keywords" content="DNS Security; Cache Poisoning; Kaminsky Attack; RFC 7873; DNS Cookies; RFC 5452; SipHash-2-4; 0x20 Encoding; Response Rate Limiting">
+  <style>
+    body {
+      font-family: Georgia, "Times New Roman", serif;
+      max-width: 780px;
+      margin: 2.5rem auto;
+      padding: 0 1.25rem;
+      line-height: 1.62;
+      color: #1f2328;
+      background: #ffffff;
+    }
+    h1 { font-size: 1.6rem; line-height: 1.3; margin-bottom: 0.4rem; }
+    .meta { color: #57606a; font-size: 0.95rem; margin-bottom: 1.5rem; }
+    .links a {
+      display: inline-block;
+      margin-right: 0.75rem;
+      margin-bottom: 0.5rem;
+      padding: 0.35rem 0.75rem;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      color: #0969da;
+      text-decoration: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 0.88rem;
+    }
+    .links a:hover { background: #f6f8fa; }
+    h2 { font-size: 1.15rem; margin-top: 1.8rem; border-bottom: 1px solid #eaeef2; padding-bottom: 0.25rem; }
+    pre {
+      background: #f6f8fa;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      padding: 0.85rem;
+      overflow-x: auto;
+      font-size: 0.84rem;
+      line-height: 1.45;
+    }
+    footer { margin-top: 2.5rem; font-size: 0.85rem; color: #57606a; border-top: 1px solid #eaeef2; padding-top: 0.75rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Mitigating Kaminsky-Style Fast-Race DNS Cache Poisoning with RFC 5452 Entropy, 0x20 Case Binding, and RFC 7873 Cryptographic Cookies</h1>
+    <p class="meta">Raman Tondro &middot; Version 1.0.0 &middot; 2026-12-17 &middot; Apache-2.0 License</p>
+    <div class="links">
+      <a href="https://raw.githubusercontent.com/RMNO21/dns-cookie-race-shield/main/paper/paper.pdf">PDF Preprint</a>
+      <a href="https://github.com/RMNO21/dns-cookie-race-shield">Source Code &amp; Benchmarks</a>
+      <a href="https://github.com/RMNO21/dns-cookie-race-shield/releases/tag/v1.0.0">Release v1.0.0</a>
+    </div>
+  </header>
+
+  <section>
+    <h2>Abstract</h2>
+    <p>Off-path recursive DNS resolvers remain vulnerable to Kaminsky-style cache poisoning whenever predictable transaction identifiers (TXIDs), constrained UDP source ports, or side-channel tuple leaks allow forged authoritative answers to win the resolution race. While RFC 5452 source-port randomization expands blind guessing complexity from 2^16 to roughly 2^32 states, high-rate bursts under carrier-grade NAT port pools still exhibit non-zero collision probability and collapse immediately when an adversary observes or infers active (TXID, port) tuples. We present DNS-Cookie-Race-Shield, a layered Red/Blue protocol defense and evaluation engine pairing a cycle-guarded RFC 1035 wire codec with RFC 5452 CSPRNG tuple binding, draft-vixie-dnsext-dns0x20 mixed-case validation, RFC 2181 atomic bailiwick glue sanitization, and RFC 7873 EDNS(0) DNS Cookies (SipHash-2-4 and OpenSSL HMAC-SHA256) with BADCOOKIE (RCODE 23) challenge recovery, adaptive race escalation, and separated-bucket Response Rate Limiting (RRL). Evaluated on a 16-core Intel Core Ultra 9 285H (Linux 7.0.0-44-generic, Python 3.14.4, OpenSSL C) across simulated races and isolated 127.0.0.1 UDP/TCP and AF_UNIX sockets, OpenSSL HMAC-SHA256 cookies sign in 4.38 μs (221,763.1 ops/s) and verify in 4.69 μs (207,706.9 ops/s), outperforming pure-Python SipHash-2-4 by 3.8x. Across 200 Kaminsky race trials (128 spoofs/trial), a static baseline suffered 200/200 (100.0%) poisoning and RFC 5452 alone suffered 1/200 (0.5%) random collisions, whereas full cookie shielding achieved 0/200 (0.0%) poisoning at 19.86 μs mean validation latency. Under constrained NAT port pools (P=4, q=32, S=512), RFC 5452 suffered 11/200 (5.50%) poisoning while cookie shielding maintained 0/200 (0.00%). Under exact (TXID, port) oracle leaks and 0x20-stripping forwarders, cookie-guarded fallback sustained 100/100 (100.0%) availability and 0/100 (0.0%) poisoning, while separated-bucket RRL suppressed spoofed TXT reflection amplification from 16.67x to 0.26x-0.39x. Finally, automated property-based verification confirmed 8/8 security invariants across 281 deterministic trials.</p>
+    <p><strong>Keywords:</strong> DNS Security, Cache Poisoning, Kaminsky Attack, RFC 7873, DNS Cookies, RFC 5452, SipHash-2-4, 0x20 Encoding, Response Rate Limiting</p>
+  </section>
+
+  <section>
+    <h2>BibTeX Citation</h2>
+    <pre>@misc{tondro2026dns,
+  author = {Tondro, Raman},
+  title = {Mitigating Kaminsky-Style Fast-Race DNS Cache Poisoning with RFC 5452 Entropy, 0x20 Case Binding, and RFC 7873 Cryptographic Cookies},
+  year = {2026},
+  note = {Preprint, version 1.0.0},
+  url = {https://github.com/RMNO21/dns-cookie-race-shield}
+}</pre>
+  </section>
+
+  <footer>
+    <p>Contact: <a href="mailto:tondroraman83@gmail.com">tondroraman83@gmail.com</a> &middot; <a href="https://github.com/RMNO21">github.com/RMNO21</a></p>
+  </footer>
+</body>
+</html>
